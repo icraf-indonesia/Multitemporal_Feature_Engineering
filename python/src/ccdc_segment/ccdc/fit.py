@@ -93,21 +93,31 @@ def load_ccdc_mosaic(
 def prepare_ccdc_for_export(
     ccdc_image: ee.Image,
     *,
-    bands: Sequence[str] = CCDC_CORE_EXPORT_BANDS,
+    bands: Sequence[str] | None = None,
+    include_rmse: bool = False,
+    include_magnitude: bool = False,
+    include_num_obs: bool = False,
 ) -> ee.Image:
     """Trim a raw CCDC output image to the bands required downstream.
 
-    Retaining only ``tStart``, ``tEnd``, ``tBreak``, ``changeProb``, and
-    ``.*_coefs`` reduces asset storage and export EECU overhead while keeping
-    every band needed by synthetic reconstruction, harmonics, and stability
-    filtering.
+    By default retains ``tStart``, ``tEnd``, ``tBreak``, ``changeProb``, and
+    ``.*_coefs`` to minimize asset storage. Set ``include_rmse=True`` when
+    downstream Mode B trajectory stacks require ``<BAND>_rmse`` and Change
+    Signal-to-Noise Ratio (``CSNR``).
 
     Parameters
     ----------
     ccdc_image : ee.Image
         Raw output image from :func:`run_ccdc`.
-    bands : Sequence[str], default CCDC_CORE_EXPORT_BANDS
-        Exact band names or GEE regex selectors to retain.
+    bands : Sequence[str], optional
+        Explicit band names or GEE regex selectors to retain. Overrides
+        ``include_rmse``, ``include_magnitude``, and ``include_num_obs`` when provided.
+    include_rmse : bool, default False
+        Also retain ``.*_rmse`` array bands (needed for Mode B CSNR features).
+    include_magnitude : bool, default False
+        Also retain ``.*_magnitude`` breakpoint jump bands.
+    include_num_obs : bool, default False
+        Also retain ``numObs`` per-segment observation counts.
 
     Returns
     -------
@@ -115,7 +125,17 @@ def prepare_ccdc_for_export(
         Band-trimmed CCDC array image ready for asset export with
         ``pyramidingPolicy={'.default': 'sample'}``.
     """
-    band_list = list(bands)
+    if bands is not None:
+        band_list = list(bands)
+    else:
+        band_list = list(CCDC_CORE_EXPORT_BANDS)
+        if include_num_obs:
+            band_list.append("numObs")
+        if include_rmse:
+            band_list.append(".*_rmse")
+        if include_magnitude:
+            band_list.append(".*_magnitude")
+
     if not band_list:
         raise ValueError("bands must contain at least one band name or regex selector.")
     return ccdc_image.select(band_list)

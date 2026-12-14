@@ -42,6 +42,18 @@ CCDC_CORE_EXPORT_BANDS: tuple[str, ...] = (
     ".*_coefs",
 )
 
+#: Extended CCDC array band selectors retaining fit RMSE, break magnitude, and obs count.
+CCDC_EXTENDED_EXPORT_BANDS: tuple[str, ...] = (
+    "tStart",
+    "tEnd",
+    "tBreak",
+    "changeProb",
+    "numObs",
+    ".*_coefs",
+    ".*_rmse",
+    ".*_magnitude",
+)
+
 #: Mandatory GEE pyramiding policy for array-valued CCDC image exports.
 CCDC_PYRAMIDING_POLICY: dict[str, str] = {".default": "sample"}
 

@@ -203,14 +203,21 @@ def get_harmonics(
     *,
     profile: CCDCProfile | None = None,
     bands: Sequence[str] = ("NIR", "RED", "SWIR1"),
+    orders: Sequence[int] = (1,),
+    include_total_amplitude: bool = False,
     output_case: BandCase | None = None,
 ) -> ee.Image:
-    """Extract first-order annual harmonic amplitude and phase at ``target_date``.
+    """Extract annual, semi-annual, and/or trimodal harmonic amplitude and phase.
 
-    From the nearest segment's first-harmonic coefficients ``(a1, b1)`` scaled
-    by ``profile.coef_scale``, computes:
-    - ``amplitude = sqrt(a1^2 + b1^2)`` (via ``a1.hypot(b1)``)
-    - ``phase = atan2(b1, a1)`` in ``[-pi, pi]``
+    From the nearest segment's harmonic cosine/sine coefficients ``(a_k, b_k)``
+    scaled by ``profile.coef_scale`` for each requested order ``k in {1, 2, 3}``:
+    - ``amplitude_k = sqrt(a_k^2 + b_k^2)`` (via ``a_k.hypot(b_k)``)
+    - ``phase_k = atan2(b_k, a_k)`` in ``[-pi, pi]``
+
+    When ``orders == (1,)`` (default), output bands use the compact backward-
+    compatible names ``<BAND>_amp`` and ``<BAND>_phase``. When multiple orders
+    or higher orders (``2`` or ``3``) are requested, output bands carry explicit
+    order suffixes ``<BAND>_amp1``, ``<BAND>_phase1``, ``<BAND>_amp2``, etc.
 
     Parameters
     ----------
@@ -222,6 +229,12 @@ def get_harmonics(
         Asset metadata profile. Defaults to :meth:`CCDCProfile.standard`.
     bands : Sequence[str], default ('NIR', 'RED', 'SWIR1')
         Bands for which to extract amplitude and phase.
+    orders : Sequence[int], default (1,)
+        Harmonic orders to extract; each element must be ``1`` (annual),
+        ``2`` (semi-annual / bimodal), or ``3`` (trimodal).
+    include_total_amplitude : bool, default False
+        If ``True``, also appends ``<BAND>_amp_total = sqrt(sum_k (a_k^2 + b_k^2))``
+        across the requested ``orders``.
     output_case : {'lower', 'upper'}, optional
         Override for :attr:`CCDCProfile.harm_case` controlling output band
         prefix casing (e.g. ``'NIR_amp'`` vs ``'nir_amp'``).
@@ -236,6 +249,16 @@ def get_harmonics(
     if not target_bands:
         raise ValueError("bands must contain at least one band name.")
 
+    order_tuple = tuple(int(k) for k in orders)
+    if not order_tuple or any(k not in (1, 2, 3) for k in order_tuple):
+        raise ValueError(
+            f"orders must be a non-empty subset of (1, 2, 3), got {orders!r}."
+        )
+    if len(set(order_tuple)) != len(order_tuple):
+        raise ValueError(f"orders must not contain duplicates, got {orders!r}.")
+
+    use_order_suffix = order_tuple != (1,)
+
     t = ee.Number(target_date)
     seg = nearest_segment(ccdc, t)
 
@@ -247,18 +270,31 @@ def get_harmonics(
             .arraySlice(0, seg.idx, seg.idx.add(1))
             .arrayProject([1])
         )
-        a1 = coefficients.arrayGet([2]).divide(prof.coef_scale)  # cos(wt)
-        b1 = coefficients.arrayGet([3]).divide(prof.coef_scale)  # sin(wt)
-
-        amp_name, phase_name = prof.harmonic_band_names(band, output_case=output_case)
-        harmonic_images.append(
-            ee.Image.cat(
-                [
-                    a1.hypot(b1).rename(amp_name),
-                    b1.atan2(a1).rename(phase_name),
-                ]
-            )
+        base_amp_name, base_phase_name = prof.harmonic_band_names(
+            band, output_case=output_case
         )
+        prefix = base_amp_name[: -len("_amp")]
+
+        sq_sum: ee.Image | None = None
+        band_layers: list[ee.Image] = []
+        for k in order_tuple:
+            ak = coefficients.arrayGet([2 * k]).divide(prof.coef_scale)
+            bk = coefficients.arrayGet([2 * k + 1]).divide(prof.coef_scale)
+            amp_k = ak.hypot(bk)
+            phase_k = bk.atan2(ak)
+
+            amp_name = f"{prefix}_amp{k}" if use_order_suffix else base_amp_name
+            phase_name = f"{prefix}_phase{k}" if use_order_suffix else base_phase_name
+            band_layers.extend([amp_k.rename(amp_name), phase_k.rename(phase_name)])
+
+            if include_total_amplitude:
+                term_sq = ak.multiply(ak).add(bk.multiply(bk))
+                sq_sum = term_sq if sq_sum is None else sq_sum.add(term_sq)
+
+        if include_total_amplitude and sq_sum is not None:
+            band_layers.append(sq_sum.sqrt().rename(f"{prefix}_amp_total"))
+
+        harmonic_images.append(ee.Image.cat(band_layers))
 
     return ee.Image.cat(harmonic_images).updateMask(seg.gap.lte(prof.tol_years))
 

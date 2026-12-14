@@ -17,7 +17,12 @@ from ccdc_segment.ccdc.reconstruct import (
 )
 from ccdc_segment.ccdc.specs import BandCase, CCDCParams, CCDCProfile, SegmentMatch
 from ccdc_segment.ccdc.stability import stable_in_period
-from ccdc_segment.constants import CCDC_CORE_EXPORT_BANDS
+from python.src.ccdc_segment.ccdc.trajectory_features import (
+    TRAJECTORY_INDICES,
+    extract_break_mask,
+    get_multi_year_trajectories,
+    get_trajectory_features,
+)
 
 
 @dataclass(frozen=True)
@@ -116,15 +121,62 @@ class CCDCModel:
         target_date: float | ee.Number,
         *,
         bands: Sequence[str] = ("NIR", "RED", "SWIR1"),
+        orders: Sequence[int] = (1,),
+        include_total_amplitude: bool = False,
         output_case: BandCase | None = None,
     ) -> ee.Image:
-        """Extract first-order annual harmonic amplitude and phase at ``target_date``."""
+        """Extract multi-order harmonic amplitude and phase at ``target_date``."""
         return get_harmonics(
             self.image,
             target_date,
             profile=self.profile,
             bands=bands,
+            orders=orders,
+            include_total_amplitude=include_total_amplitude,
             output_case=output_case,
+        )
+
+    def trajectory(
+        self,
+        target_date: float | ee.Number,
+        *,
+        bands: Sequence[str] | None = None,
+        indices: Sequence[str] = TRAJECTORY_INDICES,
+        harmonic_bands: Sequence[str] = ("NIR", "RED", "SWIR1"),
+        harmonic_orders: Sequence[int] = (1, 2, 3),
+        harmonic_output_case: BandCase | None = None,
+        include_context: bool = True,
+        context_indices: Sequence[str] = ("NBR", "NDVI"),
+        include_csnr: bool = False,
+    ) -> ee.Image:
+        """Extract Mode B segment-invariant trajectory features at ``target_date``."""
+        return get_trajectory_features(
+            self.image,
+            target_date,
+            profile=self.profile,
+            bands=bands,
+            indices=indices,
+            harmonic_bands=harmonic_bands,
+            harmonic_orders=harmonic_orders,
+            harmonic_output_case=harmonic_output_case,
+            include_context=include_context,
+            context_indices=context_indices,
+            include_csnr=include_csnr,
+        )
+
+    def trajectory_series(
+        self,
+        years: Sequence[int],
+        season_fraction: float = 0.50,
+        **kwargs: Any,
+    ) -> dict[int, ee.Image]:
+        """Slice Mode B segment-invariant trajectory stacks across multiple years."""
+        return get_multi_year_trajectories(
+            self.image,
+            years,
+            season_fraction=season_fraction,
+            profile=self.profile,
+            **kwargs,
         )
 
     def stable_in_period(
@@ -149,10 +201,41 @@ class CCDCModel:
             midpoint_offset=midpoint_offset,
         )
 
+    def break_mask(
+        self,
+        start_year: float,
+        end_year: float,
+        *,
+        apply_slope_filter: bool = False,
+        drift_bands: Sequence[str] = ("NIR", "SWIR1"),
+        max_drift: float = 0.12,
+        midpoint_offset: float = 0.50,
+    ) -> ee.Image:
+        """Build a binary ``has_break`` mask over ``[start_year, end_year]``."""
+        return extract_break_mask(
+            self.image,
+            start_year,
+            end_year,
+            profile=self.profile,
+            apply_slope_filter=apply_slope_filter,
+            drift_bands=drift_bands,
+            max_drift=max_drift,
+            midpoint_offset=midpoint_offset,
+        )
+
     def prepare_for_export(
         self,
         *,
-        bands: Sequence[str] = CCDC_CORE_EXPORT_BANDS,
+        bands: Sequence[str] | None = None,
+        include_rmse: bool = False,
+        include_magnitude: bool = False,
+        include_num_obs: bool = False,
     ) -> ee.Image:
         """Trim the underlying CCDC image to bands required for downstream export."""
-        return prepare_ccdc_for_export(self.image, bands=bands)
+        return prepare_ccdc_for_export(
+            self.image,
+            bands=bands,
+            include_rmse=include_rmse,
+            include_magnitude=include_magnitude,
+            include_num_obs=include_num_obs,
+        )

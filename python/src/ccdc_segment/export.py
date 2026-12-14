@@ -316,6 +316,9 @@ def export_ccdc_tiles(
     crs: str = "EPSG:4326",
     tile_name_property: str = "name",
     trim_bands: bool = True,
+    include_rmse: bool = False,
+    include_magnitude: bool = False,
+    include_num_obs: bool = False,
     skip_existing: bool = True,
     start: bool = False,
     max_pixels: int = DEFAULT_MAX_PIXELS,
@@ -346,6 +349,13 @@ def export_ccdc_tiles(
     trim_bands : bool, default True
         When ``True``, calls :func:`ccdc_segment.ccdc.prepare_ccdc_for_export`
         to drop auxiliary bands not needed downstream.
+    include_rmse : bool, default False
+        When ``trim_bands=True``, also retain ``.*_rmse`` bands for Mode B
+        Change Signal-to-Noise Ratio (CSNR) trajectory features.
+    include_magnitude : bool, default False
+        When ``trim_bands=True``, also retain ``.*_magnitude`` bands.
+    include_num_obs : bool, default False
+        When ``trim_bands=True``, also retain ``numObs``.
     skip_existing : bool, default True
         When ``True``, checks :func:`asset_exists` and skips tiles whose
         destination asset already exists in Earth Engine.
@@ -360,7 +370,16 @@ def export_ccdc_tiles(
     list[ExportTaskRecord]
         One audit record per tile describing its asset path, status, and task.
     """
-    export_img = prepare_ccdc_for_export(ccdc_image) if trim_bands else ccdc_image
+    export_img = (
+        prepare_ccdc_for_export(
+            ccdc_image,
+            include_rmse=include_rmse,
+            include_magnitude=include_magnitude,
+            include_num_obs=include_num_obs,
+        )
+        if trim_bands
+        else ccdc_image
+    )
     resolved_tiles = _resolve_tiles(tiles, tile_name_property=tile_name_property)
 
     records: list[ExportTaskRecord] = []

@@ -36,19 +36,35 @@ def test_fill_isolated_uses_3x3_focal_median_and_validates_neighbors(fake_ee: Fa
 
 
 def test_get_synthetic_stack_respects_profile_and_diagnostics_flag(fake_ee: FakeEE) -> None:
-    ccdc_img = fake_ee.Image("CCDC_LEGACY")
-    profile = CCDCProfile.landsat_legacy()
+    ccdc_img = fake_ee.Image("CCDC_STANDARD")
+    profile = CCDCProfile.standard()
 
-    # With diagnostics=True (default) and fill_holes=True
+    # With diagnostics=True (default) and fill_holes=True -> uppercase BLUE..SWIR2
     res = get_synthetic_stack(ccdc_img, 2025.65, profile=profile)
     assert res.kind == "addBands"
     selected_bands = [args[0] for name, args, _ in fake_ee.calls if name == "select"]
     for b in ("BLUE_coefs", "GREEN_coefs", "RED_coefs", "NIR_coefs", "SWIR1_coefs", "SWIR2_coefs"):
         assert b in selected_bands
-    assert any(name == "rename" and args == ("synth_valid",) for name, args, _ in fake_ee.calls)
+    renames = [args[0] for name, args, _ in fake_ee.calls if name == "rename"]
+    for b in ("BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2", "synth_valid"):
+        assert b in renames
     assert any(name == "focalMedian" for name, _, _ in fake_ee.calls)
 
-    # With include_diagnostics=False and fill_holes=False
+    # Pre-exported JS Sentinel-2 tiles (lowercase blue_coefs) still emit uppercase BLUE..SWIR2
+    fake_ee.calls.clear()
+    get_synthetic_stack(
+        ccdc_img,
+        2025.65,
+        profile=CCDCProfile.s2_legacy(),
+        fill_holes=False,
+        include_diagnostics=False,
+    )
+    selected_bands = [args[0] for name, args, _ in fake_ee.calls if name == "select"]
+    assert "blue_coefs" in selected_bands
+    renames = [args[0] for name, args, _ in fake_ee.calls if name == "rename"]
+    assert "BLUE" in renames
+
+    # GOOGLE/GLOBAL_CCDC/V1 uses coef_scale=1.0
     fake_ee.calls.clear()
     res_no_diag = get_synthetic_stack(
         ccdc_img,

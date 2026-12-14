@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import luma_ge.data_acquisition as luma_acq_mod
+import luma_ge.imagery_correction as luma_corr_mod
 import pytest
 
 from ccdc_segment import config as config_mod
@@ -35,6 +37,8 @@ _EE_MODULES = (
     composite_mod,
     landsat_mod,
     s2_mod,
+    luma_acq_mod,
+    luma_corr_mod,
 )
 
 
@@ -283,6 +287,11 @@ class FakeEE:
                 outer.calls.append(("ee.Image.cat", (images,), {}))
                 return FakeImage("ee.Image.cat", (images,), log=outer.calls)
 
+            @staticmethod
+            def pixelLonLat() -> FakeImage:
+                outer.calls.append(("ee.Image.pixelLonLat", (), {}))
+                return FakeImage("ee.Image.pixelLonLat", log=outer.calls)
+
         class _ImageCollection(FakeImageCollection):
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 outer.calls.append(("ee.ImageCollection", args, kwargs))
@@ -335,16 +344,41 @@ class FakeEE:
                 super().__init__("ee.Number", (val,), log=outer.calls)
 
         class _List(FakeList):
+            def __init__(self, val: Any = None) -> None:
+                outer.calls.append(("ee.List", (val,), {}))
+                super().__init__("ee.List", (val,), log=outer.calls)
+
             @staticmethod
             def sequence(start: Any, end: Any) -> FakeList:
                 outer.calls.append(("ee.List.sequence", (start, end), {}))
                 return FakeList("ee.List.sequence", (start, end), log=outer.calls)
+
+        class _Array(FakeNode):
+            def __init__(self, val: Any) -> None:
+                outer.calls.append(("ee.Array", (val,), {}))
+                super().__init__("ee.Array", (val,), log=outer.calls)
+
+        class _Terrain:
+            @staticmethod
+            def slope(dem: Any) -> FakeImage:
+                outer.calls.append(("ee.Terrain.slope", (dem,), {}))
+                return FakeImage("ee.Terrain.slope", (dem,), log=outer.calls)
+
+            @staticmethod
+            def aspect(dem: Any) -> FakeImage:
+                outer.calls.append(("ee.Terrain.aspect", (dem,), {}))
+                return FakeImage("ee.Terrain.aspect", (dem,), log=outer.calls)
 
         class _Filter:
             @staticmethod
             def gt(name: str, value: Any) -> FakeNode:
                 outer.calls.append(("ee.Filter.gt", (name, value), {}))
                 return FakeNode("ee.Filter.gt", (name, value), log=outer.calls)
+
+            @staticmethod
+            def lt(name: str, value: Any) -> FakeNode:
+                outer.calls.append(("ee.Filter.lt", (name, value), {}))
+                return FakeNode("ee.Filter.lt", (name, value), log=outer.calls)
 
             @staticmethod
             def eq(name: str, value: Any) -> FakeNode:
@@ -373,6 +407,16 @@ class FakeEE:
                 return FakeNode("ee.Reducer.sum", log=outer.calls)
 
             @staticmethod
+            def firstNonNull() -> FakeNode:
+                outer.calls.append(("ee.Reducer.firstNonNull", (), {}))
+                return FakeNode("ee.Reducer.firstNonNull", log=outer.calls)
+
+            @staticmethod
+            def linearRegression(**kwargs: Any) -> FakeNode:
+                outer.calls.append(("ee.Reducer.linearRegression", (), kwargs))
+                return FakeNode("ee.Reducer.linearRegression", (), kwargs, log=outer.calls)
+
+            @staticmethod
             def percentile(percentiles: list[Any]) -> FakeNode:
                 outer.calls.append(("ee.Reducer.percentile", (percentiles,), {}))
                 return FakeNode("ee.Reducer.percentile", (percentiles,), log=outer.calls)
@@ -399,6 +443,13 @@ class FakeEE:
 
         class _Algorithms:
             TemporalSegmentation = _TemporalSegmentation
+
+            @staticmethod
+            def If(condition: Any, true_case: Any, false_case: Any) -> FakeNode:
+                outer.calls.append(("ee.Algorithms.If", (condition, true_case, false_case), {}))
+                return FakeNode(
+                    "ee.Algorithms.If", (condition, true_case, false_case), log=outer.calls
+                )
 
         class _Data:
             @staticmethod
@@ -437,6 +488,8 @@ class FakeEE:
         self.Date = _Date
         self.Number = _Number
         self.List = _List
+        self.Array = _Array
+        self.Terrain = _Terrain
         self.Filter = _Filter
         self.Reducer = _Reducer
         self.Kernel = _Kernel
@@ -448,10 +501,12 @@ class FakeEE:
 
 @pytest.fixture(autouse=True)
 def fake_ee(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> FakeEE | None:
-    """Bind ``FakeEE`` onto all ``ccdc_segment`` modules for offline unit tests."""
+    """Bind ``FakeEE`` onto all ``ccdc_segment`` and ``luma_ge`` modules for offline unit tests."""
     if request.node.get_closest_marker("gee") is not None:
         return None
     fake = FakeEE()
     for mod in _EE_MODULES:
         monkeypatch.setattr(mod, "ee", fake)
+    monkeypatch.setattr(luma_acq_mod, "ensure_ee_initialized", lambda: True)
+    monkeypatch.setattr(luma_corr_mod, "ensure_ee_initialized", lambda: True)
     return fake

@@ -36,7 +36,7 @@ def initialized_ee() -> ee.Geometry:
 
 
 def test_live_s2_and_landsat_input_schemas(initialized_ee: ee.Geometry) -> None:
-    expected = ["blue", "green", "red", "nir", "swir1", "swir2"]
+    expected = ["BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2"]
 
     s2_col = s2.get_collection(initialized_ee, "2024-06-01", "2024-09-01", reflectance_scale=1.0)
     s2_comp = composite.seasonal_composite(s2_col, 2024, 6, 8)
@@ -61,14 +61,14 @@ def test_live_google_global_ccdc_reconstruction(initialized_ee: ee.Geometry) -> 
     )
     synth = model.synthetic(2018.65, include_diagnostics=True)
     assert synth.bandNames().getInfo() == [
-        "blue",
-        "green",
-        "red",
-        "nir",
-        "swir1",
-        "swir2",
+        "BLUE",
+        "GREEN",
+        "RED",
+        "NIR",
+        "SWIR1",
+        "SWIR2",
         "gap_years",
         "synth_valid",
     ]
-    harm = model.harmonics(2018.50, bands=("nir",))
-    assert harm.bandNames().getInfo() == ["nir_amp", "nir_phase"]
+    harm = model.harmonics(2018.50, bands=("NIR",))
+    assert harm.bandNames().getInfo() == ["NIR_amp", "NIR_phase"]

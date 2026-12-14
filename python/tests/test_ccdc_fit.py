@@ -19,11 +19,11 @@ def test_ccdc_params_presets_and_zero_lambda(fake_ee: FakeEE) -> None:
     col = fake_ee.ImageCollection("DUMMY")
 
     ls_params = CCDCParams.landsat()
-    assert ls_params.breakpoint_bands == ("green", "red", "nir", "swir1", "swir2")
-    assert ls_params.tmask_bands == ("green", "swir1")
+    assert ls_params.breakpoint_bands == ("GREEN", "RED", "NIR", "SWIR1", "SWIR2")
+    assert ls_params.tmask_bands == ("GREEN", "SWIR1")
     ee_dict = ls_params.to_ee_params(col)
     assert ee_dict["lambda"] == 20.0
-    assert ee_dict["tmaskBands"] == ["green", "swir1"]
+    assert ee_dict["tmaskBands"] == ["GREEN", "SWIR1"]
 
     # Explicit lambda_=0 must NOT fall back to 20 (fixes JS falsy bug)
     s2_zero = CCDCParams.sentinel2(lambda_=0.0)
@@ -31,14 +31,14 @@ def test_ccdc_params_presets_and_zero_lambda(fake_ee: FakeEE) -> None:
     assert len(fake_ee.ccdc_calls) == 1
     assert fake_ee.ccdc_calls[0]["lambda"] == 0.0
     assert "tmaskBands" not in fake_ee.ccdc_calls[0]
-    assert fake_ee.ccdc_calls[0]["breakpointBands"] == ["green", "red", "nir", "swir1"]
+    assert fake_ee.ccdc_calls[0]["breakpointBands"] == ["GREEN", "RED", "NIR", "SWIR1"]
 
 
 def test_ccdc_params_validation() -> None:
     with pytest.raises(ValueError, match="breakpoint_bands"):
         CCDCParams(breakpoint_bands=())
     with pytest.raises(ValueError, match="tmask_bands"):
-        CCDCParams(tmask_bands=("green",))
+        CCDCParams(tmask_bands=("GREEN",))
     with pytest.raises(ValueError, match="chi_square_probability"):
         CCDCParams(chi_square_probability=1.0)
     with pytest.raises(ValueError, match="lambda_"):
@@ -47,8 +47,14 @@ def test_ccdc_params_validation() -> None:
 
 def test_ccdc_profile_presets_and_band_naming() -> None:
     std = CCDCProfile.standard()
-    assert std.coef_band_name("blue") == "blue_coefs"
-    assert std.harmonic_band_names("nir") == ("nir_amp", "nir_phase")
+    assert std.bands == ("BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2")
+    assert std.coef_band_name("blue") == "BLUE_coefs"
+    assert std.harmonic_band_names("nir") == ("NIR_amp", "NIR_phase")
+
+    s2_js = CCDCProfile.s2_legacy()
+    assert s2_js.bands == ("BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2")
+    assert s2_js.coef_band_name("BLUE") == "blue_coefs"
+    assert s2_js.harmonic_band_names("NIR") == ("nir_amp", "nir_phase")
 
     legacy = CCDCProfile.landsat_legacy()
     assert legacy.coef_band_name("blue") == "BLUE_coefs"
@@ -57,7 +63,7 @@ def test_ccdc_profile_presets_and_band_naming() -> None:
 
     global_prof = CCDCProfile.google_global()
     assert global_prof.coef_band_name("swir1") == "SWIR1_coefs"
-    assert global_prof.harmonic_band_names("nir") == ("nir_amp", "nir_phase")
+    assert global_prof.harmonic_band_names("nir") == ("NIR_amp", "NIR_phase")
     assert global_prof.coef_scale == 1.0
 
     with pytest.raises(ValueError, match="min"):

@@ -43,8 +43,8 @@ def test_stable_in_period_can_disable_slope_filter_and_validates_inputs(fake_ee:
     model.stable_in_period(2020.0, 2025.0, apply_slope_filter=False)
 
     selected = [args[0] for name, args, _ in fake_ee.calls if name == "select"]
-    assert "nir_coefs" not in selected
-    assert "swir1_coefs" not in selected
+    assert "NIR_coefs" not in selected
+    assert "SWIR1_coefs" not in selected
 
     with pytest.raises(ValueError, match="end_year"):
         stable_in_period(ccdc_img, 2025.0, 2020.0)

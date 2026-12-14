@@ -100,6 +100,13 @@ All optical sensors are mapped to a six-band lowercase schema before leaving the
    - **Masking**: Dynamically links each acquisition to `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED` and masks pixels where the cumulative distribution quality score `cs_cdf` falls below `clearThreshold` ($0.50\text{–}0.60$).
    - **Scaling**: Native S2 L2A values are stored as integers in $[0, 10000]$. The input stage multiplies by $S_{\text{ref}} / 10000$ (retaining $0\text{–}10000$ when $S_{\text{ref}} = 10000$ for CCDC, or dividing by $10000$ when $S_{\text{ref}} = 1.0$ for direct composites).
 
+3. **Rigorous Radiometric & Topographic Preprocessing in Python (`luma_ge`)**:
+   In the Python package (`ccdc_segment.inputs`), Stage 1 delegates directly to [`luma_ge`](https://github.com/epistem-io/luma-stack) (`Reflectance_Data`, `BRDF_Correction`, `Topographic_Correction`) in textbook physical order before rescaling to $S_{\text{ref}}$:
+   - **QA Confidence + Deterministic Bitmasking**: Combines `luma_ge`'s `QA_PIXEL` confidence screening (cloud/shadow/cirrus) with CCDC's fill/SLC-off (bit 0), dilated-cloud (bit 1), and snow (bit 5) masks without applying `.limit(250)`.
+   - **Optional RTLSR BRDF c-Factor Normalization (`apply_brdf=True`)**: Normalizes view zenith ($7.5^\circ$ Landsat / $10.3^\circ$ Sentinel-2) and solar zenith geometry (Roy et al., 2016b, 2017; NASA HLS).
+   - **Optional SCSc Topographic Correction (`apply_topo_correction=True`)**: Applies Sun-Canopy-Sensor + c-correction (Soenen et al., 2005) for steep terrain illumination differences.
+   - **Cross-Sensor Bandpass Harmonization (`harmonize_landsat=True`, default on for Landsat)**: Applies Roy et al. (2016) Table 2 Reduced Major Axis (RMA) coefficients to harmonize Landsat 4/5/7 (TM/ETM+) reflectance to Landsat 8/9 (OLI/OLI-2) prior to CCDC scaling.
+
 > [!IMPORTANT]
 > **Why CCDC Requires $0\text{–}10000$ Input Scaling:**
 > Earth Engine's `ee.Algorithms.TemporalSegmentation.Ccdc` uses a default LASSO regularization penalty (`lambda = 20`) calibrated for surface reflectance scaled to $[0, 10000]$. Feeding $0\text{–}1$ float reflectance directly into CCDC with `lambda = 20` over-penalizes harmonic terms and flattens seasonal curves to zero unless `lambda` is rescaled by $10^{-4}$. Keeping `reflectanceScale = 10000` for CCDC runs and dividing coefficients by `coefScale = 10000` during synthetic reconstruction preserves standard CCDC hyperparameter behavior.
@@ -226,10 +233,11 @@ To ensure the unified post-CCDC core works seamlessly across existing Timor-Lest
 | `harmCase` | `harm_case` | `'lower'` or `'upper'` | Output band prefix case for harmonic bands (`'upper'` emits `NIR_amp` to match legacy Landsat RFECV lists; `'lower'` emits `nir_amp`) |
 | `bounds` | `bounds` (`ReflectanceBounds`) | `{ min: -0.05, max: 1.0 }` | Physical surface reflectance validity interval |
 
-**Built-in Python Presets:**
-- `CCDCProfile.standard()`: `coef_scale=10000.0`, `coef_case="lower"`, `harm_case="lower"`
-- `CCDCProfile.landsat_legacy()`: `coef_scale=10000.0`, `coef_case="upper"`, `harm_case="upper"`
-- `CCDCProfile.google_global()`: `coef_scale=1.0`, `coef_case="upper"`, `harm_case="lower"` (`GOOGLE/GLOBAL_CCDC/V1`)
+**Built-in Python Presets (`ccdc_segment.ccdc.CCDCProfile` — all reconstruct uppercase `BLUE..SWIR2` aligned with `luma_ge`):**
+- `CCDCProfile.standard()`: `coef_scale=10000.0`, `coef_case="upper"`, `harm_case="upper"` (standard Python `luma_ge` runs & legacy Landsat tiles)
+- `CCDCProfile.s2_legacy()`: `coef_scale=10000.0`, `coef_case="lower"`, `harm_case="lower"` (pre-exported GEE JS Sentinel-2 tiles with `blue_coefs`)
+- `CCDCProfile.landsat_legacy()`: alias for `coef_scale=10000.0`, `coef_case="upper"`, `harm_case="upper"`
+- `CCDCProfile.google_global()`: `coef_scale=1.0`, `coef_case="upper"`, `harm_case="upper"` (`GOOGLE/GLOBAL_CCDC/V1`)
 
 ---
 

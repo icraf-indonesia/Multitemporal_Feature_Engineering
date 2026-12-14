@@ -1,14 +1,17 @@
 # `ccdc_segment` — Earth Engine Python API Package
 
-A modular, lightweight Google Earth Engine Python package for optical surface reflectance harmonization (Landsat 5/7/8/9 and Sentinel-2 + Cloud Score+), temporal compositing, sensor-agnostic CCDC segmentation, trend-clamped synthetic reconstruction, harmonic phenology extraction, multi-epoch stability filtering, and tiled batch export orchestration.
+A modular Google Earth Engine Python package for CCDC temporal segmentation, trend-clamped synthetic reflectance reconstruction, harmonic phenology extraction, multi-epoch stability filtering, and tiled batch export orchestration—powered by [`luma_ge` (`luma-stack`)](https://github.com/epistem-io/luma-stack) for rigorous Stage 1 optical preprocessing (QA confidence masking, Roy et al. 2016 RMA cross-sensor harmonization, RTLSR BRDF c-factor normalization, and SCSc topographic correction) and downstream feature engineering.
 
 ## Installation
 
 From the repository root:
 
 ```bash
-# Core package (earthengine-api only)
+# Core package (installs earthengine-api + luma_ge from GitHub)
 pip install -e ./python
+
+# If luma_ge is already installed locally in editable mode:
+pip install -e ./python --no-deps
 
 # With YAML configuration support
 pip install -e "./python[yaml]"
@@ -41,7 +44,7 @@ harm_2025 = model.harmonics(2025.50)
 stable = model.stable_in_period(2020.0, 2025.99)
 ```
 
-For full architecture notes, JS-to-Python migration mappings, and recipes, see [docs/PYTHON_API_GUIDE.md](../docs/PYTHON_API_GUIDE.md) and [docs/CCDC_TEMPORAL_SEGMENTATION.md](../docs/CCDC_TEMPORAL_SEGMENTATION.md).
+For full architecture notes, JS-to-Python migration mappings, direct `luma-stack` (`luma_ge`) predictor integration, and recipes, see [docs/PYTHON_API_GUIDE.md](../docs/PYTHON_API_GUIDE.md) and [docs/CCDC_TEMPORAL_SEGMENTATION.md](../docs/CCDC_TEMPORAL_SEGMENTATION.md).
 
 ## Testing & Code Quality
 

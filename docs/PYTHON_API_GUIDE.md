@@ -10,8 +10,10 @@ For the mathematical formulation of CCDC harmonic regression, trend clamping, pl
 
 `ccdc_segment` preserves the **stage-based architecture** of the GEE JavaScript library while redesigning module boundaries to fit Python's Earth Engine API:
 
-1. **Stage 1 — Optical Harmonization (`ccdc_segment.inputs`)**:
-   - `landsat.get_collection()` (Landsat 5/7/8/9 Collection 2 L2, selectable mission subsets, `QA_PIXEL` bitmasking) and `s2.get_collection()` (Sentinel-2 L2A + Cloud Score+) both emit the exact six-band lowercase schema: `['blue', 'green', 'red', 'nir', 'swir1', 'swir2']`.
+1. **Stage 1 — Optical Harmonization (`ccdc_segment.inputs`, powered by `luma_ge`)**:
+   - `landsat.get_collection()` and `s2.get_collection()` delegate dataset registries, `QA_PIXEL` confidence masking, Cloud Score+ masking, Collection 2 SR scaling, Roy et al. (2016) Table 2 RMA TM/ETM+ → OLI bandpass harmonization, optional RTLSR BRDF c-factor normalization (`BRDF_Correction`), and optional SCSc topographic correction (`Topographic_Correction`) directly to **`luma_ge`** ([`luma-stack`](https://github.com/epistem-io/luma-stack)).
+   - At the same time, `ccdc_segment.inputs` protects CCDC from single-epoch mosaic shortcuts in `luma_ge.get_optical_data()` / `get_s2_optical_data()` by never applying `.limit(250)`, keeping cloudy scenes for pixel-level masking by default (`cloud_cover=None`), masking fill/SLC-off/dilated-cloud/snow bits, and preserving `system:time_start` and solar angles across band renaming.
+   - Both modules emit `luma_ge`'s canonical six-band uppercase schema `['BLUE', 'GREEN', 'RED', 'NIR', 'SWIR1', 'SWIR2']` directly—no adapter or band renaming needed downstream.
    - `composite.to_monthly_median()` and `composite.seasonal_composite()` support both CCDC pre-aggregation and direct composite mode without CCDC.
 2. **Stage 2 — CCDC Fitting & Batch Export (`ccdc_segment.ccdc.fit`, `ccdc_segment.export`)**:
    - `CCDCParams` replaces untyped option dicts with frozen, validated presets (`CCDCParams.landsat()`, `CCDCParams.sentinel2()`) and safely maps `lambda_` to `"lambda"` for `ee.Algorithms.TemporalSegmentation.Ccdc`.
@@ -38,8 +40,8 @@ For the mathematical formulation of CCDC harmonic regression, trend clamping, pl
 | `ccdc/core.getSyntheticStack(ccdc, t, opts)` | `ccdc.get_synthetic_stack(ccdc, t, profile=...)` or `model.synthetic(t)` | Adds `include_diagnostics=True` toggle; excludes spectral indices. |
 | `ccdc/core.getHarmonics(ccdc, t, opts)` | `ccdc.get_harmonics(ccdc, t, profile=...)` or `model.harmonics(t)` | Output band case controlled via `CCDCProfile.harm_case` or `output_case`. |
 | `ccdc/core.stableInPeriod(ccdc, s, e, opts)` | `ccdc.stable_in_period(ccdc, s, e, profile=...)` or `model.stable_in_period(s, e)` | Symmetric `floor(year) + 0.50` midpoints; configurable `drift_bands`. |
-| `ccdc/ccdc_landsat.js` (legacy facade) | `CCDCModel.from_tiles(..., profile=CCDCProfile.landsat_legacy())` | Drops positional-argument hacks and duplicated index math. |
-| `ccdc/ccdc_sentinel2.js` (legacy facade) | `CCDCModel.from_tiles(..., profile=CCDCProfile.standard())` | Multi-year helper preserved as `model.synthetic_series()` / `get_multi_year_stacks()`. |
+| `ccdc/ccdc_landsat.js` (legacy facade) | `CCDCModel.from_tiles(..., profile=CCDCProfile.standard())` | Drops positional-argument hacks and duplicated index math. |
+| `ccdc/ccdc_sentinel2.js` (legacy facade) | `CCDCModel.from_tiles(..., profile=CCDCProfile.s2_legacy())` | Reads pre-exported lowercase `blue_coefs` JS S2 tiles and emits uppercase `BLUE..SWIR2`. |
 | `config.loadCCDCTiles()` / `features.loadCCDCMosaic()` | `ccdc.load_ccdc_mosaic(source, aoi=...)` | Unified loader for single image, tile ID list, or `ImageCollection`. |
 | `config.toAsset()` / `config.toDrive()` | `export.export_to_asset()`, `export.export_to_drive()`, `export.export_ccdc_tiles()` | Adds `make_tile_grid()`, `asset_exists()`, `skip_existing`, and dry-run `start=False`. |
 
@@ -136,6 +138,33 @@ submitted = export_ccdc_tiles(
     start=True,
 )
 ```
+
+### 3.5. Direct Handoff into `luma-stack` (`luma_ge`) Predictors
+
+`luma_ge` is a **required dependency** of `ccdc_segment`, and both libraries share the exact uppercase optical band convention (`['BLUE', 'GREEN', 'RED', 'NIR', 'SWIR1', 'SWIR2']`)—so no adapter layer is needed in either direction:
+
+- **Stage 1 (Inbound — powered by `luma_ge`)**: `ccdc_segment.inputs.landsat` and `ccdc_segment.inputs.s2` invoke `luma_ge.data_acquisition.Reflectance_Data` + `luma_ge.imagery_correction` (`BRDF_Correction`, `Topographic_Correction`) in textbook physical order (`QA masking & scaling -> BRDF c-factor -> SCSc topographic correction -> Roy et al. 2016 RMA harmonization`), while avoiding the 250-scene cap in `get_optical_data()` / `get_s2_optical_data()` and preserving `system:time_start`.
+- **Stage 4+ (Outbound — direct `luma_ge` predictor handoff)**: Synthetic stacks returned by `get_synthetic_stack(..., include_diagnostics=False)` or `model.synthetic_series(..., include_diagnostics=False)` pass straight into `luma_ge.multitemporal.compute_multitemporal_predictors()` (spectral indices, terrain, distances, SAR, RFE-CV, classification, and HMM consistency):
+
+```python
+from luma_ge.multitemporal import compute_multitemporal_predictors
+
+years = [2015, 2020, 2025]
+dry_stacks = model.synthetic_series(years, season_fraction=0.65, include_diagnostics=False)
+composites_by_period = {
+    str(yr): dry_stacks[yr].addBands(model.harmonics(yr + 0.50))
+    for yr in years
+}
+
+predictors = compute_multitemporal_predictors(
+    composites_by_period=composites_by_period,
+    aoi=aoi,
+    predictor_config={"terrain": True, "spectral_indices": ["NDVI", "MNDWI", "NDBI"]},
+    collections_by_period=None,
+)
+```
+
+See [`python/examples/timor_leste_feature_engineering.py`](../python/examples/timor_leste_feature_engineering.py) for a complete end-to-end Timor-Leste feature engineering workflow (seasonal synthetic stacks, wet/dry spectral indices, phenological deltas, harmonics, NASADEM terrain, Sentinel-1 SAR, stability masks, and dry-run exports).
 
 ---
 

@@ -31,6 +31,7 @@ classifiers = [
 ]
 dependencies = [
     "earthengine-api>=0.1.380",
+    "luma_ge @ git+https://github.com/epistem-io/luma-stack.git",
 ]
 
 [project.optional-dependencies]

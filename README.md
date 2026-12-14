@@ -1,21 +1,17 @@
-# Multitemporal Feature Engineering
+# Multitemporal Feature Engineering and Classification
 
-A Google Earth Engine (GEE) **JavaScript** and **Python (`ccdc_segment`)** library for preparing optical and radar feature stacks for multitemporal land use and land cover (LULC) mapping.
-
-The repository combines harmonized Landsat and Sentinel-2 time series, Continuous Change Detection and Classification (CCDC), seasonal synthetic reflectance reconstruction, Sentinel-1 and PALSAR-derived radar features, spectral indices, GLCM texture, terrain variables, and tiled Python batch export orchestration.
+A Google Earth Engine (GEE) **JavaScript** and **Python** library for multitemporal land use and land cover (LULC) mapping. The repository covers multitemporal feature engineering, training data augmentation, model tuning, and classification. 
 
 ## Features
 
-- Harmonized surface reflectance from Landsat 5/7/8/9 and Sentinel-2 (JS & Python)
-- Cloud, cloud-shadow, snow, fill, and SLC-off masking (JS & Python)
-- Monthly median and wet/dry seasonal composites (JS & Python)
-- CCDC fitting, nearest-segment lookup, trend-clamped synthetic reconstruction, harmonics, and stability filtering (JS & Python)
-- Programmatic tiled CCDC batch exports with auto-grid generation, dry-run previews, and `skip_existing` resume support (Python)
-- Wet/dry spectral indices and phenological deltas (JS)
-- Sentinel-1 analysis-ready backscatter with terrain flattening and speckle filtering (JS)
-- ALOS-2/PALSAR-2 ScanSAR and PALSAR backscatter (JS)
-- GLCM texture and NASADEM terrain features (JS)
-- Decoupled JSON/YAML project configuration (`ProjectConfig` in Python) and GEE export helpers
+- Harmonized surface reflectance from Landsat 5/7/8/9 and Sentinel-2 
+- Cloud, cloud-shadow, snow, fill, and SLC-off masking 
+- Monthly median and wet/dry seasonal composites 
+- CCDC fitting, nearest-segment lookup, trend-clamped synthetic reconstruction, harmonics, and stability filtering
+- Wet/dry spectral indices and phenological deltas
+- Sentinel-1 analysis-ready backscatter with terrain flattening and speckle filtering
+- ALOS-2/PALSAR-2 ScanSAR and PALSAR backscatter
+- GLCM texture and NASADEM terrain features
 
 ## Repository Structure
 
@@ -37,7 +33,7 @@ python/                           Earth Engine Python API package (ccdc-segment)
   src/ccdc_segment/
     constants.py                  Shared optical schema & CCDC library defaults
     config.py                     Externalizable ProjectConfig (dict / JSON / YAML)
-    inputs/                       Landsat, Sentinel-2 + Cloud Score+, and composites
+    inputs/                       luma_ge-backed Landsat (L4-L9), S2 + Cloud Score+, & composites
     ccdc/                         Typed specs, fitting, reconstruction, stability, & CCDCModel
     export.py                     Asset/Drive exports, tile grid, & idempotent tiled CCDC exports
   examples/                       External project config & runnable Python workflows
@@ -54,15 +50,18 @@ LICENSE
 - A Google Earth Engine account
 - Access to the required public GEE datasets
 - **JavaScript (`src/`)**: Earth Engine Code Editor (or GEE JS module loader) and `users/dmlmont/spectral:spectral` for `src/features.js`
-- **Python (`python/`)**: Python 3.10+ and `earthengine-api` (installed via `pyproject.toml`; optional `PyYAML` for YAML configs)
+- **Python (`python/`)**: Python 3.10+, `earthengine-api`, and [`luma_ge` (`luma-stack`)](https://github.com/epistem-io/luma-stack) (installed automatically via `pyproject.toml`; optional `PyYAML` for YAML configs)
 
 ## Installation
 
 ### Python API (`ccdc_segment`)
 
 ```bash
-# Core package (earthengine-api only)
+# Core package (installs earthengine-api + luma_ge)
 pip install -e ./python
+
+# If luma_ge is already installed locally in editable mode:
+pip install -e ./python --no-deps
 
 # Optional YAML config support or development tools (pytest, ruff)
 pip install -e "./python[yaml]"
@@ -274,7 +273,7 @@ Contributions should preserve the stage-based architecture and maintain JS/Pytho
 1. Keep `src/` strictly GEE-compatible JavaScript (do not mix Python build artifacts or tooling into `src/`).
 2. Keep sensor-specific ingestion and QA logic in `src/inputs/` (JS) and `python/src/ccdc_segment/inputs/` (Python).
 3. Keep sensor-independent CCDC mathematics in `src/ccdc/core.js` (JS) and `python/src/ccdc_segment/ccdc/` (Python).
-4. Preserve the common six-band lowercase optical schema (`['blue', 'green', 'red', 'nir', 'swir1', 'swir2']`) across both runtimes.
+4. Preserve the common six-band optical schema (lowercase `['blue', ..., 'swir2']` in GEE JS; uppercase `['BLUE', ..., 'SWIR2']` in Python matching `luma_ge`).
 5. Keep study-area asset IDs, CRS, credentials, and seasonal dates out of Python library code—use external `ProjectConfig` JSON/YAML files (and `src/config.js` in JS).
 6. Run offline verification before opening a pull request on Python code:
    ```bash

@@ -1,4 +1,4 @@
-"""Stage 2 CCDC fitting, tiled mosaic loading, and export band preparation."""
+"""CCDC model fitting, tiled mosaic loading, and export band preparation."""
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from ccdc_segment.ccdc.specs import CCDCParams
 from ccdc_segment.constants import CCDC_CORE_EXPORT_BANDS
 
 
-def run_ccdc(
-    collection: ee.ImageCollection,
-    params: CCDCParams | None = None,
+#core function to fit ccdc model
+def run_ccdc(collection: ee.ImageCollection, params: CCDCParams | None = None,
 ) -> ee.Image:
     """Execute GEE Continuous Change Detection and Classification (CCDC).
 
@@ -36,7 +35,7 @@ def run_ccdc(
     cfg = params if params is not None else CCDCParams()
     return ee.Algorithms.TemporalSegmentation.Ccdc(**cfg.to_ee_params(collection))
 
-
+#load ccdc mosaic image from ee assets
 def load_ccdc_mosaic(
     source: str | Sequence[str] | ee.ImageCollection,
     aoi: ee.Geometry | None = None,

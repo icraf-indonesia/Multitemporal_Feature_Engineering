@@ -1,4 +1,4 @@
-"""Lightweight facade wrapping a CCDC ``ee.Image`` with its :class:`CCDCProfile`."""
+"""Lightweight CCDC wrapper"""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ class CCDCModel:
         self,
         target_date: float | ee.Number,
         *,
-        bands: Sequence[str] = ("nir", "red", "swir1"),
+        bands: Sequence[str] = ("NIR", "RED", "SWIR1"),
         output_case: BandCase | None = None,
     ) -> ee.Image:
         """Extract first-order annual harmonic amplitude and phase at ``target_date``."""
@@ -133,7 +133,7 @@ class CCDCModel:
         end_year: float,
         *,
         apply_slope_filter: bool = True,
-        drift_bands: Sequence[str] = ("nir", "swir1"),
+        drift_bands: Sequence[str] = ("NIR", "SWIR1"),
         max_drift: float = 0.12,
         midpoint_offset: float = 0.50,
     ) -> ee.Image:

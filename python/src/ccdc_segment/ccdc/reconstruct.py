@@ -131,11 +131,12 @@ def get_synthetic_stack(
     Returns
     -------
     ee.Image
-        Synthetic surface reflectance stack in ``0..1`` scale (lowercase band
-        names), optionally accompanied by diagnostic bands.
+        Synthetic surface reflectance stack in ``0..1`` scale with uppercase
+        ``luma_ge`` band names (``BLUE..SWIR2``), optionally accompanied by
+        diagnostic bands (``gap_years``, ``synth_valid``).
     """
     prof = profile if profile is not None else CCDCProfile.standard()
-    target_bands = tuple(b.lower() for b in bands) if bands is not None else prof.bands
+    target_bands = tuple(b.upper() for b in bands) if bands is not None else prof.bands
     if not target_bands:
         raise ValueError("bands must contain at least one band name.")
 
@@ -201,7 +202,7 @@ def get_harmonics(
     target_date: float | ee.Number,
     *,
     profile: CCDCProfile | None = None,
-    bands: Sequence[str] = ("nir", "red", "swir1"),
+    bands: Sequence[str] = ("NIR", "RED", "SWIR1"),
     output_case: BandCase | None = None,
 ) -> ee.Image:
     """Extract first-order annual harmonic amplitude and phase at ``target_date``.
@@ -219,11 +220,11 @@ def get_harmonics(
         Evaluation date in fractional years (typically mid-year ``YYYY.50``).
     profile : CCDCProfile, optional
         Asset metadata profile. Defaults to :meth:`CCDCProfile.standard`.
-    bands : Sequence[str], default ('nir', 'red', 'swir1')
+    bands : Sequence[str], default ('NIR', 'RED', 'SWIR1')
         Bands for which to extract amplitude and phase.
     output_case : {'lower', 'upper'}, optional
         Override for :attr:`CCDCProfile.harm_case` controlling output band
-        prefix casing (e.g. ``'nir_amp'`` vs ``'NIR_amp'``).
+        prefix casing (e.g. ``'NIR_amp'`` vs ``'nir_amp'``).
 
     Returns
     -------
@@ -231,7 +232,7 @@ def get_harmonics(
         Multi-band amplitude/phase image masked where ``gap_years > tol_years``.
     """
     prof = profile if profile is not None else CCDCProfile.standard()
-    target_bands = tuple(b.lower() for b in bands)
+    target_bands = tuple(b.upper() for b in bands)
     if not target_bands:
         raise ValueError("bands must contain at least one band name.")
 

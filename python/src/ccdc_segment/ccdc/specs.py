@@ -61,7 +61,7 @@ class CCDCParams:
     over-penalize harmonic terms unless ``lambda_`` is rescaled accordingly.
     """
 
-    breakpoint_bands: tuple[str, ...] = ("green", "red", "nir", "swir1", "swir2")
+    breakpoint_bands: tuple[str, ...] = ("GREEN", "RED", "NIR", "SWIR1", "SWIR2")
     tmask_bands: tuple[str, ...] | None = None
     date_format: int = 1
     min_observations: int = 6
@@ -112,14 +112,14 @@ class CCDCParams:
 
     @classmethod
     def landsat(cls, **overrides: Any) -> CCDCParams:
-        """Preset calibrated for harmonized Landsat 5/7/8/9 time series.
+        """Preset calibrated for harmonized Landsat 4/5/7/8/9 time series.
 
-        Uses five breakpoint bands (``green``, ``red``, ``nir``, ``swir1``,
-        ``swir2``) and Tmask outlier screening on ``('green', 'swir1')``.
+        Uses five breakpoint bands (``GREEN``, ``RED``, ``NIR``, ``SWIR1``,
+        ``SWIR2``) and Tmask outlier screening on ``('GREEN', 'SWIR1')``.
         """
         base = cls(
-            breakpoint_bands=("green", "red", "nir", "swir1", "swir2"),
-            tmask_bands=("green", "swir1"),
+            breakpoint_bands=("GREEN", "RED", "NIR", "SWIR1", "SWIR2"),
+            tmask_bands=("GREEN", "SWIR1"),
         )
         return replace(base, **overrides) if overrides else base
 
@@ -127,11 +127,11 @@ class CCDCParams:
     def sentinel2(cls, **overrides: Any) -> CCDCParams:
         """Preset calibrated for Sentinel-2 L2A (Cloud Score+ masked) time series.
 
-        Uses four breakpoint bands (``green``, ``red``, ``nir``, ``swir1``)
+        Uses four breakpoint bands (``GREEN``, ``RED``, ``NIR``, ``SWIR1``)
         and disables Tmask (relying on Cloud Score+ masking upstream).
         """
         base = cls(
-            breakpoint_bands=("green", "red", "nir", "swir1"),
+            breakpoint_bands=("GREEN", "RED", "NIR", "SWIR1"),
             tmask_bands=None,
         )
         return replace(base, **overrides) if overrides else base
@@ -172,16 +172,18 @@ class CCDCProfile:
     Parameters
     ----------
     bands : tuple[str, ...], default OPTICAL_BANDS
-        Canonical lowercase optical band names expected for reconstruction.
+        Canonical uppercase optical band names (``BLUE..SWIR2``, aligned with
+        ``luma_ge``) emitted during synthetic reconstruction.
     coef_scale : float, default 10000.0
         Divisor converting stored ``*_coefs`` into ``0..1`` reflectance
         (``10000.0`` for custom pipeline runs; ``1.0`` for ``GOOGLE/GLOBAL_CCDC/V1``).
-    coef_case : {'lower', 'upper'}, default 'lower'
-        Case of band prefixes inside stored ``*_coefs`` bands (``'lower'`` ->
-        ``blue_coefs``; ``'upper'`` -> ``BLUE_coefs``).
-    harm_case : {'lower', 'upper'}, default 'lower'
+    coef_case : {'lower', 'upper'}, default 'upper'
+        Case of band prefixes inside stored ``*_coefs`` bands (``'upper'`` ->
+        ``BLUE_coefs`` for ``luma_ge`` runs, legacy Landsat tiles, and global
+        CCDC; ``'lower'`` -> ``blue_coefs`` for GEE JS Sentinel-2 tiles).
+    harm_case : {'lower', 'upper'}, default 'upper'
         Case of output band prefixes for harmonic amplitude/phase images
-        (``'lower'`` -> ``nir_amp``; ``'upper'`` -> ``NIR_amp``).
+        (``'upper'`` -> ``NIR_amp``; ``'lower'`` -> ``nir_amp``).
     tol_years : float, default 1.0
         Maximum temporal distance (years) allowed when extrapolating from the
         nearest CCDC segment.
@@ -191,13 +193,13 @@ class CCDCProfile:
 
     bands: tuple[str, ...] = OPTICAL_BANDS
     coef_scale: float = DEFAULT_CCDC_REFLECTANCE_SCALE
-    coef_case: BandCase = "lower"
-    harm_case: BandCase = "lower"
+    coef_case: BandCase = "upper"
+    harm_case: BandCase = "upper"
     tol_years: float = DEFAULT_TOL_YEARS
     bounds: ReflectanceBounds = field(default_factory=ReflectanceBounds)
 
     def __post_init__(self) -> None:
-        normalized_bands = tuple(b.lower() for b in self.bands)
+        normalized_bands = tuple(b.upper() for b in self.bands)
         if not normalized_bands:
             raise ValueError("CCDCProfile.bands must contain at least one band.")
         object.__setattr__(self, "bands", normalized_bands)
@@ -234,7 +236,17 @@ class CCDCProfile:
 
     @classmethod
     def standard(cls, **overrides: Any) -> CCDCProfile:
-        """Preset for standard pipeline outputs (scale=10000, lowercase bands)."""
+        """Preset for Python ``luma_ge``-backed CCDC outputs (scale=10000, uppercase ``BLUE_coefs``)."""
+        base = cls(coef_scale=10000.0, coef_case="upper", harm_case="upper")
+        return replace(base, **overrides) if overrides else base
+
+    @classmethod
+    def s2_legacy(cls, **overrides: Any) -> CCDCProfile:
+        """Preset for pre-exported GEE JS Sentinel-2 CCDC tiles (scale=10000, lowercase ``blue_coefs``).
+
+        Still reconstructs canonical uppercase ``BLUE..SWIR2`` synthetic bands
+        for seamless ``luma_ge`` predictor compatibility.
+        """
         base = cls(coef_scale=10000.0, coef_case="lower", harm_case="lower")
         return replace(base, **overrides) if overrides else base
 
@@ -246,8 +258,8 @@ class CCDCProfile:
 
     @classmethod
     def google_global(cls, **overrides: Any) -> CCDCProfile:
-        """Preset for ``GOOGLE/GLOBAL_CCDC/V1`` (scale=1.0, uppercase ``BLUE_coefs``, lowercase harmonics)."""
-        base = cls(coef_scale=1.0, coef_case="upper", harm_case="lower")
+        """Preset for ``GOOGLE/GLOBAL_CCDC/V1`` (scale=1.0, uppercase ``BLUE_coefs``)."""
+        base = cls(coef_scale=1.0, coef_case="upper", harm_case="upper")
         return replace(base, **overrides) if overrides else base
 
 

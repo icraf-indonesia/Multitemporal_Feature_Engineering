@@ -7,8 +7,8 @@ season dates belong in :class:`ccdc_segment.config.ProjectConfig`).
 
 from __future__ import annotations
 
-#: Canonical six-band lowercase optical surface reflectance schema.
-OPTICAL_BANDS: tuple[str, ...] = ("blue", "green", "red", "nir", "swir1", "swir2")
+#: Canonical six-band uppercase optical surface reflectance schema (aligned with ``luma_ge``).
+OPTICAL_BANDS: tuple[str, ...] = ("BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2")
 
 #: Reflectance scaling factor calibrated for GEE CCDC LASSO ``lambda=20``.
 DEFAULT_CCDC_REFLECTANCE_SCALE: float = 10000.0

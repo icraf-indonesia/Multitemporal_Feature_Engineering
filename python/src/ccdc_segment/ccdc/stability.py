@@ -18,7 +18,7 @@ def stable_in_period(
     *,
     profile: CCDCProfile | None = None,
     apply_slope_filter: bool = True,
-    drift_bands: Sequence[str] = ("nir", "swir1"),
+    drift_bands: Sequence[str] = ("NIR", "SWIR1"),
     max_drift: float = 0.12,
     midpoint_offset: float = 0.50,
 ) -> ee.Image:

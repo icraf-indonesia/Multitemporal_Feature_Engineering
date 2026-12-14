@@ -101,6 +101,31 @@ def test_get_harmonics_extracts_first_order_and_respects_case(fake_ee: FakeEE) -
     assert "nir_amp" in renames
     assert "nir_phase" in renames
 
+    # Multi-order harmonics (k=1,2,3) + total amplitude
+    fake_ee.calls.clear()
+    get_harmonics(
+        ccdc_img,
+        2025.50,
+        profile=CCDCProfile.standard(),
+        bands=("NIR",),
+        orders=(1, 2, 3),
+        include_total_amplitude=True,
+    )
+    renames = [args[0] for name, args, _ in fake_ee.calls if name == "rename"]
+    for expected in (
+        "NIR_amp1",
+        "NIR_phase1",
+        "NIR_amp2",
+        "NIR_phase2",
+        "NIR_amp3",
+        "NIR_phase3",
+        "NIR_amp_total",
+    ):
+        assert expected in renames
+
+    with pytest.raises(ValueError, match="orders"):
+        get_harmonics(ccdc_img, 2025.50, orders=(4,))
+
 
 def test_get_multi_year_stacks_and_ccdc_model_facade(fake_ee: FakeEE) -> None:
     col = fake_ee.ImageCollection("S2_MONTHLY")

@@ -99,3 +99,28 @@ def test_prepare_ccdc_for_export_trims_to_core_bands(fake_ee: FakeEE) -> None:
         and args == (["tStart", "tEnd", "tBreak", "changeProb", ".*_coefs"],)
         for name, args, _ in fake_ee.calls
     )
+
+    fake_ee.calls.clear()
+    prepare_ccdc_for_export(
+        ccdc_img,
+        include_rmse=True,
+        include_magnitude=True,
+        include_num_obs=True,
+    )
+    assert any(
+        name == "select"
+        and args
+        == (
+            [
+                "tStart",
+                "tEnd",
+                "tBreak",
+                "changeProb",
+                ".*_coefs",
+                "numObs",
+                ".*_rmse",
+                ".*_magnitude",
+            ],
+        )
+        for name, args, _ in fake_ee.calls
+    )

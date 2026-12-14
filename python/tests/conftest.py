@@ -22,6 +22,7 @@ from ccdc_segment.ccdc import model as model_mod
 from ccdc_segment.ccdc import reconstruct as reconstruct_mod
 from ccdc_segment.ccdc import specs as specs_mod
 from ccdc_segment.ccdc import stability as stability_mod
+from ccdc_segment.ccdc import trajectory as trajectory_mod
 from ccdc_segment.inputs import composite as composite_mod
 from ccdc_segment.inputs import landsat as landsat_mod
 from ccdc_segment.inputs import s2 as s2_mod
@@ -34,6 +35,7 @@ _EE_MODULES = (
     reconstruct_mod,
     specs_mod,
     stability_mod,
+    trajectory_mod,
     composite_mod,
     landsat_mod,
     s2_mod,

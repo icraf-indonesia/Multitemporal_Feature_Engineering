@@ -37,10 +37,11 @@ aoi = ee.Geometry.Rectangle([125.5, -8.7, 125.7, -8.5])
 col = s2.get_collection(aoi, "2020-01-01", "2025-12-31", reflectance_scale=10000.0)
 monthly = composite.to_monthly_median(col, "2020-01-01", "2025-12-31")
 
-# Stage 2 & 3: Fit CCDC and reconstruct seasonal reflectance
+# Stage 2 & 3: Fit CCDC, reconstruct Mode A snapshots or Mode B trajectory features
 model = CCDCModel.fit(monthly, params=CCDCParams.sentinel2(), profile=CCDCProfile.standard())
 dry_2025 = model.synthetic(2025.65)
-harm_2025 = model.harmonics(2025.50)
+traj_2025 = model.trajectory(2025.50, include_context=True)
+has_break = model.break_mask(2020.0, 2025.99)
 stable = model.stable_in_period(2020.0, 2025.99)
 ```
 

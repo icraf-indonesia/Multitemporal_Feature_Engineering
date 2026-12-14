@@ -18,9 +18,10 @@ For the mathematical formulation of CCDC harmonic regression, trend clamping, pl
 2. **Stage 2 — CCDC Fitting & Batch Export (`ccdc_segment.ccdc.fit`, `ccdc_segment.export`)**:
    - `CCDCParams` replaces untyped option dicts with frozen, validated presets (`CCDCParams.landsat()`, `CCDCParams.sentinel2()`) and safely maps `lambda_` to `"lambda"` for `ee.Algorithms.TemporalSegmentation.Ccdc`.
    - `export_ccdc_tiles()` leverages `ee.batch` for reproducible tiled exports with automatic band trimming (`prepare_ccdc_for_export`), mandatory `{'.default': 'sample'}` pyramiding, `skip_existing=True` idempotency, and `start=False` dry-run previews.
-3. **Stage 3 — Sensor-Agnostic Evaluation (`ccdc_segment.ccdc.reconstruct`, `ccdc_segment.ccdc.stability`, `ccdc_segment.ccdc.model`)**:
-   - Legacy JS compatibility facades (`ccdc_landsat.js`, `ccdc_sentinel2.js`) are **not ported**. Instead, `CCDCProfile` captures asset-specific metadata (`coef_scale`, `coef_case`, `harm_case`, `tol_years`, `bounds`) once.
-   - **Hybrid API**: Every operation is available both as a pure stateless function (e.g., `get_synthetic_stack(img, 2025.65, profile=...)`) and as a method on the lightweight `CCDCModel` wrapper (`model.synthetic(2025.65)`).
+3. **Stage 3 — Sensor-Agnostic Evaluation (`ccdc_segment.ccdc`)**:
+   - **Mode A (Synthetic Snapshot Mode — `reconstruct.py`)**: Trend-clamped synthetic surface reflectance (`get_synthetic_stack`, `model.synthetic`) and multi-order harmonics (`get_harmonics`, `model.harmonics`).
+   - **Mode B (Trajectory Segment Mode — `trajectory.py`)**: Segment-invariant predictors (`get_trajectory_features`, `model.trajectory`, `model.trajectory_series`) combining de-seasonalized optical & index bounds/rates (`NBR`, `NDVI`, `NDMI`, `MNDWI`, `EVI`), `seg_dur`, `num_breaks`, 1st–3rd order harmonics, zero-filled pre-/post-segment context, optional `CSNR`, and binary `has_break` transition masks (`extract_break_mask`, `model.break_mask`).
+   - **Hybrid API**: Every operation is available both as a pure stateless function and as a method on the lightweight `CCDCModel` wrapper (`CCDCProfile` configured once).
 4. **Decoupled Project Configuration (`ccdc_segment.config`)**:
    - Study-area AOIs, CRS, tile lists, and regional monsoon fractions live in external JSON/YAML files loaded via `ProjectConfig`—never hardcoded inside library modules.
 
@@ -165,6 +166,31 @@ predictors = compute_multitemporal_predictors(
 ```
 
 See [`python/examples/timor_leste_feature_engineering.py`](../python/examples/timor_leste_feature_engineering.py) for a complete end-to-end Timor-Leste feature engineering workflow (seasonal synthetic stacks, wet/dry spectral indices, phenological deltas, harmonics, NASADEM terrain, Sentinel-1 SAR, stability masks, and dry-run exports).
+
+### 3.6. Mode B: Segment-Invariant Trajectory Classification & `has_break` Masks
+
+To avoid annual class flutter during temporal model transfer (Shimizu et al., 2023), extract segment-invariant Mode B stacks instead of single-date synthetic snapshots:
+
+```python
+from ccdc_segment.ccdc import CCDCModel, CCDCProfile
+
+model = CCDCModel.from_tiles(
+    cfg.ccdc_tiles["s2"],
+    aoi=aoi,
+    profile=CCDCProfile.s2_legacy(tol_years=cfg.tol_years),
+)
+
+# Undisturbed pixels sharing the same CCDC segment in 2020 and 2025 get identical bands
+traj_by_year = model.trajectory_series(
+    [2020, 2025],
+    season_fraction=0.50,
+    include_context=True,
+    include_csnr=False,  # Set True for GOOGLE/GLOBAL_CCDC/V1 or exports with include_rmse=True
+)
+
+# Binary has_break mask (0 = same undisturbed segment, 1 = break/change) for HMM consistency
+has_break_2020_2025 = model.break_mask(2020.0, 2025.99)
+```
 
 ---
 

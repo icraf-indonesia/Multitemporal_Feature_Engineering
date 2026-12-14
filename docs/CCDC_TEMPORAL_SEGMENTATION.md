@@ -66,7 +66,8 @@ Both the GEE Code Editor JavaScript library (`src/`) and the Python Earth Engine
 | Stage 1: Optical Harmonization | `src/inputs/landsat.js`, `src/inputs/s2.js` | `ccdc_segment.inputs.landsat`, `ccdc_segment.inputs.s2` |
 | Stage 1/2: Temporal Compositing | `src/inputs/composite.js` | `ccdc_segment.inputs.composite` |
 | Stage 2: CCDC Fitting & Export | `src/ccdc/core.js` (`runCCDC`), `src/config.js` | `ccdc_segment.ccdc.fit`, `ccdc_segment.export` |
-| Stage 3: Reconstruction & Harmonics | `src/ccdc/core.js` (`nearestSegment`, `getSyntheticStack`, `getHarmonics`) | `ccdc_segment.ccdc.reconstruct`, `ccdc_segment.ccdc.model.CCDCModel` |
+| Stage 3: Reconstruction & Harmonics (Mode A) | `src/ccdc/core.js` (`nearestSegment`, `getSyntheticStack`, `getHarmonics`) | `ccdc_segment.ccdc.reconstruct`, `CCDCModel.synthetic`, `CCDCModel.harmonics` |
+| Stage 3: Trajectory Segment Features (Mode B) | — | `ccdc_segment.ccdc.trajectory` (`get_trajectory_features`, `extract_break_mask`), `CCDCModel.trajectory`, `CCDCModel.break_mask` |
 | Stage 3: Stability Filtering | `src/ccdc/core.js` (`stableInPeriod`) | `ccdc_segment.ccdc.stability` |
 | Project Configuration | `src/config.js` | `ccdc_segment.config.ProjectConfig` (external JSON/YAML) |
 
@@ -198,6 +199,26 @@ $$\text{Amplitude}_i = \sqrt{a_{1,i}^2 + b_{1,i}^2}, \qquad \text{Phase}_i = \te
 
 - **$\text{Amplitude}_i$** quantifies the magnitude of annual seasonal variation (high in deciduous teak plantations, paddy fields, and seasonal grasslands; low in evergreen primary forests and waterbodies).
 - **$\text{Phase}_i$** captures the timing of peak greenness/moisture within the annual cycle.
+- In Python (`get_harmonics(..., orders=(1, 2, 3), include_total_amplitude=True)`), 2nd-order (semi-annual / bimodal double-cropping) and 3rd-order (trimodal) harmonics are also available along with total seasonal amplitude $\sqrt{\sum_k (a_{k,i}^2 + b_{k,i}^2)}$.
+
+### 5.5. Mode B: Trajectory Segment Feature Extraction (`ccdc_segment.ccdc.trajectory`)
+
+While **Mode A (Synthetic Snapshot Mode)** evaluates $\hat{\rho}_i(t)$ at a single target date (e.g., $2025.65$), **Mode B (Trajectory Segment Mode)** (adapted from Shimizu et al., 2023; Pasquarella et al., 2022) treats the active temporal segment $s^*(t)$ itself as the classification unit.
+
+1. **Strict Segment Invariance (Eliminating Annual Class Flutter)**:
+   Every Mode B predictor depends strictly on segment $s^*(t)$ (and its neighbor segments $s^*-1, s^*+1$), never on $t$ itself. Slicing a pixel at $2015.50$, $2020.50$, and $2025.50$ along the same undisturbed CCDC segment yields bit-for-bit identical predictor vectors across all epochs, preventing spurious year-to-year class flipping during model transfer.
+2. **De-Seasonalized Segment Bounds & Rates**:
+   Because CCDC segments can start and end in any calendar month (unlike fixed-anniversary annual LandTrendr vertices), Mode B evaluates the **de-seasonalized linear trend**:
+   $$\bar{\rho}_i(\tau) = \frac{a_{0,i} + c_{1,i}\tau}{\text{coefScale}}, \qquad \tau \in \left\{t_{\text{start}, s^*},\; t_{\text{mid}, s^*},\; t_{\text{end}, s^*}\right\}$$
+   From $\bar{\rho}_i(t_{\text{start}})$ and $\bar{\rho}_i(t_{\text{end}})$, `get_trajectory_features()` derives:
+   - Optical bounds, magnitudes, and annual slopes: `<BAND>_start`, `<BAND>_end`, `<BAND>_mid`, `<BAND>_mag`, `<BAND>_rate` ($c_{1,i}/\text{coefScale}$).
+   - Index-space trajectory dynamics (`NBR`, `NDVI`, `NDMI`, `MNDWI`, `EVI`): `<IDX>_start`, `<IDX>_end`, `<IDX>_mag`, `<IDX>_rate`, and `<IDX>_rel_change` ($\text{mag}/\max(|\text{start}|, 0.01)$).
+   - Segment duration `seg_dur` ($t_{\text{end}, s^*} - t_{\text{start}, s^*}$), archive break count `num_breaks`, and 1st–3rd order harmonic phenology (`<BAND>_amp1..3`, `<BAND>_phase1..3`, `<BAND>_amp_total`).
+   - Optional fit scatter & Change Signal-to-Noise Ratio (`include_csnr=True` when `.*_rmse` is exported via `prepare_ccdc_for_export(include_rmse=True)`): `<BAND>_rmse` and `<BAND>_csnr` ($|\text{mag}|/\max(\text{RMSE}, 10^{-4})$).
+3. **Zero-Filled Contextual Temporal Topology ($s^*-1$ and $s^*+1$)**:
+   Clamped neighbor lookups extract `has_pre_seg`, `pre_seg_dur`, `pre_<IDX>_end`, `pre_<IDX>_rate`, `pre_<IDX>_break_mag` (step jump across the preceding break), and symmetric `post_*` bands—multiplied by `has_pre_seg` / `has_post_seg` so undisturbed single-segment forest pixels receive `0.0` instead of `NoData` masks.
+4. **Physical Breakpoint Synchronization (`extract_break_mask` → `has_break`)**:
+   Emits a binary `uint8` `has_break` mask (`0` = same undisturbed segment, `1` = confirmed break or segment transition) compatible with `luma_ge` post-classification HMM and ecological transition rules.
 
 ---
 
@@ -245,4 +266,6 @@ To ensure the unified post-CCDC core works seamlessly across existing Timor-Lest
 
 - **Zhu, Z., & Woodcock, C. E. (2014).** Continuous change detection and classification of land cover using all available Landsat data. *Remote Sensing of Environment*, 144, 152–171.
 - **Arévalo, P., Bullock, E. L., Woodcock, C. E., & Olofsson, P. (2020).** A Suite of Tools for Continuous Land Change Monitoring in Google Earth Engine. *Frontiers in Climate*, 2, 576740. (`gee-ccdc-tools`)
+- **Pasquarella, V. J., Arévalo, P., Bratley, K. H., Bullock, E. L., Gorelick, N., Yang, Z., & Kennedy, R. E. (2022).** Demystifying LandTrendr and CCDC temporal segmentation. *International Journal of Applied Earth Observation and Geoinformation*, 110, 102806.
 - **Pasquarella, V. J., et al. (2023).** Comprehensive quality assessment of optical satellite imagery using weakly supervised deep learning (Cloud Score+). *ISPRS Journal of Photogrammetry and Remote Sensing*.
+- **Shimizu, K., Murakami, W., Furuichi, T., & Estoque, R. C. (2023).** Mapping Land Use/Land Cover Changes and Forest Disturbances in Vietnam Using a Landsat Temporal Segmentation Algorithm. *Remote Sensing*, 15(3), 851.

@@ -7,7 +7,7 @@ A Google Earth Engine (GEE) **JavaScript** and **Python** library for multitempo
 - Harmonized surface reflectance from Landsat 5/7/8/9 and Sentinel-2 
 - Cloud, cloud-shadow, snow, fill, and SLC-off masking 
 - Monthly median and wet/dry seasonal composites 
-- CCDC fitting, nearest-segment lookup, trend-clamped synthetic reconstruction, harmonics, and stability filtering
+- CCDC fitting, nearest-segment lookup, Mode A synthetic reconstruction, Mode B segment-invariant trajectory features (de-seasonalized bounds/rates, 1st–3rd order harmonics, pre/post-segment context, optional CSNR, and `has_break` masks), and stability filtering
 - Wet/dry spectral indices and phenological deltas
 - Sentinel-1 analysis-ready backscatter with terrain flattening and speckle filtering
 - ALOS-2/PALSAR-2 ScanSAR and PALSAR backscatter
@@ -34,7 +34,7 @@ python/                           Earth Engine Python API package (ccdc-segment)
     constants.py                  Shared optical schema & CCDC library defaults
     config.py                     Externalizable ProjectConfig (dict / JSON / YAML)
     inputs/                       luma_ge-backed Landsat (L4-L9), S2 + Cloud Score+, & composites
-    ccdc/                         Typed specs, fitting, reconstruction, stability, & CCDCModel
+    ccdc/                         Typed specs, fitting, Mode A & Mode B trajectory, stability, & CCDCModel
     export.py                     Asset/Drive exports, tile grid, & idempotent tiled CCDC exports
   examples/                       External project config & runnable Python workflows
   tests/                          Offline pytest suite + gated live GEE smoke tests

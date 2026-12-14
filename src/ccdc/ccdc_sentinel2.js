@@ -1,8 +1,8 @@
 /**
- * Module: Sentinel-2 CCDC Pipeline (Compatibility Facade)
+ * Module: Sentinel-2 CCDC Pipeline
  * =========================================================================
  * Provides backward compatibility for all existing scripts requiring:
- *   require('users/rg2icraf/Luma:ccdc_sentinel2')
+ *   require user define repository path e.i require()
  *
  * Internally delegates to the stage-based architecture:
  *   - src/inputs/s2.js
@@ -45,14 +45,17 @@ exports.toMonthlyMedian = function(col, startDate, endDate) {
 
 // 4. Execution
 exports.runCCDC = function(s2Collection, options) {
-  options = options || {};
-  options.breakpointBands = options.breakpointBands || ['green', 'red', 'nir', 'swir1'];
-  return core.runCCDC(s2Collection, options);
+  var opts = {};
+  if (options) {
+    Object.keys(options).forEach(function(k) { opts[k] = options[k]; });
+  }
+  opts.breakpointBands = opts.breakpointBands || ['green', 'red', 'nir', 'swir1'];
+  return core.runCCDC(s2Collection, opts);
 };
 
 // 5. Nearest Segment
-exports.nearestSegment = function(ccdc, t) {
-  return core.nearestSegment(ccdc, t);
+exports.nearestSegment = function(ccdc, t, dateFormat) {
+  return core.nearestSegment(ccdc, t, dateFormat);
 };
 
 // 6. Hole Filling
@@ -73,14 +76,14 @@ exports.getSyntheticStack = function(ccdcOutput, targetDateFractional, bands, ad
     _bands      = bands || ['blue', 'green', 'red', 'nir', 'swir1', 'swir2'];
     _addIndices = addIndices !== undefined ? addIndices : true;
     _coefScale  = coefficientScale !== undefined ? coefficientScale : 10000;
-    _tolYears   = tolYears !== undefined ? tolYears : 1.0;
+    _tolYears  = tolYears !== undefined ? tolYears : 1.0;
   }
 
   var stack = core.getSyntheticStack(ccdcOutput, targetDateFractional, {
     bands:          _bands,
     coefScale:      _coefScale,
     tolYears:       _tolYears,
-    coefCase:       'lower', // Sentinel-2 assets use lowercase (blue_coefs)
+    coefCase:       'auto',
     minReflectance: -0.05,
     maxReflectance: 1.0,     // Unified 1.0 ceiling
     fillHoles:      true
@@ -105,8 +108,8 @@ exports.getHarmonics = function(ccdcOutput, targetDateFractional, bands, coeffic
   var _coefScale = 10000;
   var _tolYears  = 1.0;
 
-  if (typeof coefficientScale === 'number' && coefficientScale <= 10.0) {
-    // Caller passed tolYears in position 4
+  if (typeof coefficientScale === 'number' && coefficientScale <= 10.0 && coefficientScale !== 1) {
+    // Caller passed tolYears in position 4 (excluding coefScale === 1 for pre-scaled assets)
     _tolYears  = coefficientScale;
     _coefScale = tolYears !== undefined ? tolYears : 10000;
   } else {
@@ -118,7 +121,7 @@ exports.getHarmonics = function(ccdcOutput, targetDateFractional, bands, coeffic
     bands:      _bands,
     coefScale:  _coefScale,
     tolYears:   _tolYears,
-    coefCase:   'lower', // Sentinel-2 assets use lowercase
+    coefCase:   'auto',
     outputCase: 'lower'  // S2 pipelines expect 'nir_amp', 'red_amp'
   });
 };
@@ -129,8 +132,17 @@ exports.getMultiYearSyntheticStacks = function(ccdcOutput, yearsList, fractionOf
   bands = bands || ['blue', 'green', 'red', 'nir', 'swir1', 'swir2'];
   var result = {};
   yearsList.forEach(function(yr) {
-    var dateFrac = yr + fractionOfYear;
+    var dateFrac = ee.Number(yr).add(fractionOfYear);
     result[yr] = exports.getSyntheticStack(ccdcOutput, dateFrac, bands, addIndices, coefficientScale, tolYears);
   });
   return result;
+};
+
+// 10. Multi-Epoch Stability & Break Helpers
+exports.stableInPeriod = function(ccdcOutput, startYear, endYear, options) {
+  return core.stableInPeriod(ccdcOutput, startYear, endYear, options);
+};
+
+exports.lastBreakDate = function(ccdcOutput) {
+  return core.lastBreakDate(ccdcOutput);
 };

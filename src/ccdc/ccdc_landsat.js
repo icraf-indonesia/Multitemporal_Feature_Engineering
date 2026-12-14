@@ -1,8 +1,9 @@
 /**
- * Module: Landsat CCDC Pipeline (Compatibility Facade)
+ * Module: Landsat CCDC Pipeline 
  * =========================================================================
  * Provides backward compatibility for all existing scripts requiring:
  *   require('users/rg2icraf/Luma:ccdc_landsat')
+ *   or define the script paths accordingly
  *
  * Internally delegates to the stage-based architecture:
  *   - src/inputs/landsat.js
@@ -11,6 +12,7 @@
  * =========================================================================
  */
 
+//define the paths according to GEE code structure
 var inputsLandsat = require('users/rg2icraf/Luma:inputs/landsat');
 var composite     = require('users/rg2icraf/Luma:inputs/composite');
 var core          = require('users/rg2icraf/Luma:ccdc/core');
@@ -27,15 +29,26 @@ exports.toMonthlyMedian = function(col, startDate, endDate) {
 
 // 3. Execution
 exports.runLandsatCCDC = function(lsCollection, options) {
-  options = options || {};
-  options.breakpointBands = options.breakpointBands || ['green', 'red', 'nir', 'swir1', 'swir2'];
-  options.tmaskBands = options.tmaskBands || ['green', 'swir1'];
-  return core.runCCDC(lsCollection, options);
+  var opts = {};
+  if (options) {
+    Object.keys(options).forEach(function(k) { opts[k] = options[k]; });
+  }
+  opts.breakpointBands = opts.breakpointBands || ['green', 'red', 'nir', 'swir1', 'swir2'];
+
+  // Default TMask bands ['green', 'swir1'] only if caller didn't specify tmaskBands
+  // AND both bands exist in breakpointBands (GEE Ccdc requires tmaskBands ⊆ breakpointBands)
+  if (opts.tmaskBands === undefined) {
+    var bp = opts.breakpointBands;
+    if (bp.indexOf('green') !== -1 && bp.indexOf('swir1') !== -1) {
+      opts.tmaskBands = ['green', 'swir1'];
+    }
+  }
+  return core.runCCDC(lsCollection, opts);
 };
 
 // 4. Nearest Segment Lookup
-exports.nearestSegment = function(ccdc, t) {
-  return core.nearestSegment(ccdc, t);
+exports.nearestSegment = function(ccdc, t, dateFormat) {
+  return core.nearestSegment(ccdc, t, dateFormat);
 };
 
 // 5. Hole Filling
@@ -53,7 +66,7 @@ exports.getSyntheticLandsatStack = function(ccdc, t, addIndices, tolYears, coefS
     bands:          ['blue', 'green', 'red', 'nir', 'swir1', 'swir2'],
     coefScale:      coefScale,
     tolYears:       tolYears,
-    coefCase:       'upper', // Legacy Landsat assets use uppercase (e.g. BLUE_coefs)
+    coefCase:       'auto', // Matches both legacy uppercase (BLUE_coefs) and new lowercase (blue_coefs)
     minReflectance: -0.05,
     maxReflectance: 1.0,
     fillHoles:      true
@@ -81,7 +94,16 @@ exports.getHarmonics = function(ccdc, t, bands, tolYears, coefScale) {
     bands:      bands || ['nir', 'red', 'swir1'],
     coefScale:  coefScale,
     tolYears:   tolYears,
-    coefCase:   'upper', // Legacy Landsat assets use uppercase
+    coefCase:   'auto',  // Matches both legacy uppercase and new lowercase *_coefs
     outputCase: 'upper'  // Legacy Landsat scripts expect 'NIR_amp', 'RED_amp'
   });
+};
+
+// 8. Multi-Epoch Stability & Break Helpers
+exports.stableInPeriod = function(ccdc, startYear, endYear, options) {
+  return core.stableInPeriod(ccdc, startYear, endYear, options);
+};
+
+exports.lastBreakDate = function(ccdc) {
+  return core.lastBreakDate(ccdc);
 };

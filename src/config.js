@@ -99,6 +99,7 @@ exports.TOL_YEARS = 1.0;
  * post_process.classifyFromProbs().
  *
  */
+//example class scheme
 exports.CLASS_SCHEMA = {
   1:  'Primary_forest',
   2:  'Secondary_forest',
@@ -147,6 +148,7 @@ exports.CLASS_VALUES = (function() {
  * Canonical colour palette for map visualisation, indexed to CLASS_VALUES.
  * example usage: { min: 1, max: 18, palette: cfg.CLASS_PALETTE }
  */
+//example for class pallete
 exports.CLASS_PALETTE = [
   '#00441B', // 1  Primary_forest
   '#238B45', // 2  Secondary_forest
@@ -180,6 +182,7 @@ exports.CLASS_PALETTE = [
  * Lower values = trust the pixel-level RF probability more
  * (good for small or spectrally ambiguous classes: cleared land, Built-up).
  */
+//example for smoothing 
 exports.SMOOTHNESS = {
   'Primary_forest':        4.5,
   'Secondary_forest':      3.0,

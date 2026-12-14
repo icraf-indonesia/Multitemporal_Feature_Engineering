@@ -1,5 +1,5 @@
 /**
- * Module: Landsat Input Data Preparation
+ * Landsat Pre-processing pipeline for Earth Engine Javascript
  * =========================================================================
  * Provides cloud-masked, harmonized surface reflectance collections across
  * Landsat 5 (TM), Landsat 7 (ETM+), Landsat 8 (OLI), and Landsat 9 (OLI-2).
@@ -16,27 +16,29 @@
 /**
  * Prepares a merged Landsat 5, 7, 8, and 9 Collection 2 Level-2 Surface Reflectance time series.
  *
- * @param {ee.Geometry} roi                    - Region of interest boundary
- * @param {string}      [startDate='2000-01-01'] - Start date (YYYY-MM-DD)
- * @param {string}      [endDate='2025-12-31']   - End date (YYYY-MM-DD)
- * @param {Object}      [options]              - Optional configurations:
+ * @param {ee.Geometry} roi                      - Region of interest boundary
+ * @param {string}      [startDate='2000-01-01'] - Inclusive start date (YYYY-MM-DD)
+ * @param {string}      [endDate='2026-01-01']   - Exclusive end date (YYYY-MM-DD)
+ * @param {Object}      [options]                - Optional configurations:
  *   @param {number}      [options.reflectanceScale=10000] - Scale multiplier (10000 for CCDC, 1 for 0..1 float)
  *   @param {boolean}     [options.maskFill=true]          - Mask fill/SLC-off pixels (bit 0)
- *   @param {boolean}     [options.maskCloud=true]         - Mask cloud (bit 3) and dilated cloud (bit 1)
+ *   @param {boolean}     [options.maskCloud=true]         - Mask dilated cloud (bit 1), cirrus (bit 2), and cloud (bit 3)
  *   @param {boolean}     [options.maskShadow=true]        - Mask cloud shadow (bit 4)
  *   @param {boolean}     [options.maskSnow=true]          - Mask snow (bit 5)
+ *   @param {boolean}     [options.maskSaturation=true]    - Mask radiometrically saturated pixels (QA_RADSAT == 0)
  * @returns {ee.ImageCollection} Harmonized 6-band collection with 'system:time_start'
  */
 exports.getCollection = function(roi, startDate, endDate, options) {
   startDate = startDate || '2000-01-01';
-  endDate   = endDate   || '2025-12-31';
+  endDate   = endDate   || '2026-01-01';
   options   = options   || {};
 
-  var scaleFactor = options.reflectanceScale !== undefined ? options.reflectanceScale : 10000;
-  var maskFill    = options.maskFill !== undefined ? options.maskFill : true;
-  var maskCloud   = options.maskCloud !== undefined ? options.maskCloud : true;
-  var maskShadow  = options.maskShadow !== undefined ? options.maskShadow : true;
-  var maskSnow    = options.maskSnow !== undefined ? options.maskSnow : true;
+  var scaleFactor    = options.reflectanceScale !== undefined ? options.reflectanceScale : 10000;
+  var maskFill       = options.maskFill !== undefined ? options.maskFill : true;
+  var maskCloud      = options.maskCloud !== undefined ? options.maskCloud : true;
+  var maskShadow     = options.maskShadow !== undefined ? options.maskShadow : true;
+  var maskSnow       = options.maskSnow !== undefined ? options.maskSnow : true;
+  var maskSaturation = options.maskSaturation !== undefined ? options.maskSaturation : true;
 
   var maskAndScale = function(img, sourceBands) {
     var qa = img.select('QA_PIXEL');
@@ -47,6 +49,7 @@ exports.getCollection = function(roi, startDate, endDate, options) {
     }
     if (maskCloud) {
       mask = mask.and(qa.bitwiseAnd(1 << 1).eq(0))  // Bit 1: Dilated cloud
+                 .and(qa.bitwiseAnd(1 << 2).eq(0))  // Bit 2: Cirrus (OLI/OLI-2)
                  .and(qa.bitwiseAnd(1 << 3).eq(0)); // Bit 3: Cloud
     }
     if (maskShadow) {
@@ -54,6 +57,9 @@ exports.getCollection = function(roi, startDate, endDate, options) {
     }
     if (maskSnow) {
       mask = mask.and(qa.bitwiseAnd(1 << 5).eq(0)); // Bit 5: Snow
+    }
+    if (maskSaturation) {
+      mask = mask.and(img.select('QA_RADSAT').eq(0)); // Reject radiometrically saturated bands
     }
 
     // USGS Collection 2 Level-2 Surface Reflectance scaling:

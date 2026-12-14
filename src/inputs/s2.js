@@ -17,8 +17,8 @@
  * Prepares Sentinel-2 L2A Harmonized Surface Reflectance time series linked with Cloud Score+.
  *
  * @param {ee.Geometry} roi                      - Region of interest boundary
- * @param {string}      [startDate='2019-01-01'] - Start date (YYYY-MM-DD)
- * @param {string}      [endDate='2025-12-31']   - End date (YYYY-MM-DD)
+ * @param {string}      [startDate='2019-01-01'] - Inclusive start date (YYYY-MM-DD)
+ * @param {string}      [endDate='2026-01-01']   - Exclusive end date (YYYY-MM-DD)
  * @param {Object}      [options]                - Optional configurations:
  *   @param {number}      [options.clearThreshold=0.60]   - Cloud Score+ threshold (0.50 - 0.65)
  *   @param {string}      [options.qaBand='cs_cdf']       - Quality band ('cs_cdf' or 'cs')
@@ -27,7 +27,7 @@
  */
 exports.getCollection = function(roi, startDate, endDate, options) {
   startDate = startDate || '2019-01-01';
-  endDate   = endDate   || '2025-12-31';
+  endDate   = endDate   || '2026-01-01';
   options   = options   || {};
 
   var clearThreshold = options.clearThreshold !== undefined ? options.clearThreshold : 0.60;

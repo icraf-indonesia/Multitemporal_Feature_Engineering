@@ -21,11 +21,13 @@ Designed around a CSV-first, human-in-the-loop workflow compatible with ``luma_g
 """
 
 from __future__ import annotations
+
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
+
 import ee
 import numpy as np
 import pandas as pd
@@ -56,6 +58,11 @@ _NON_FEATURE_COLUMNS: frozenset[str] = frozenset(
         "is_outlier",
         "anomaly_score",
         "outlier_method",
+        "som_eval",
+        "prior_prob",
+        "posterior_prob",
+        "neuron_majority_class",
+        "som_neuron",
     }
 )
 
@@ -113,20 +120,36 @@ class Isolation_forest:
         scores = -clf.score_samples(arr)
         return preds == 1, scores
 
-
+#Global anomaly detection inspired by SITS handbook
+#reference: https://e-sensing.github.io/sitsbook/ts_som.html#creating-the-som-map
+#Santos et al (2021): https://doi.org/10.1016/j.isprsjprs.2021.04.014
 @dataclass(frozen=True)
 class SOM_outlier_detection:
-    """Pure-NumPy Kohonen Self-Organizing Map (SOM) outlier-detection adapter.
+    """Kohonen Self-Organizing Map (SOM) sample quality & outlier adapter.
+    trains one global 2D Kohonen SOM across all classes together on z-scored
+    features, then evaluates each sample's label reliability using:
 
-    Trains a 2D lattice of prototype neurons on z-scored features and flags the
-    top ``contamination`` fraction of samples with the largest quantization
-    error (Euclidean distance to their Best Matching Unit) as outliers.
+    - **Prior probability**: proportion of samples in the sample's Best Matching
+      Unit (BMU) neuron sharing the sample's class label.
+    - **Posterior probability**: neighborhood-smoothed class probability across
+      the BMU neuron and its adjacent neurons within ``neighbor_radius``.
+    - **3-tier evaluation tag** (``som_eval``):
+      - ``"remove"``: ``prior_prob < prior_threshold`` (likely mislabeled)
+      - ``"analyze"``: ``prior_prob >= prior_threshold`` and
+        ``posterior_prob < posterior_threshold`` (mixed / borderline neighborhood)
+      - ``"clean"``: both probabilities ``>=`` thresholds
+
+    When called without labels via :meth:`fit_predict`, falls back to BMU
+    quantization error with ``contamination``.
     """
 
     grid_shape: tuple[int, int] = (5, 5)
     num_iterations: int = 200
     learning_rate: float = 0.5
     sigma: float | None = None
+    prior_threshold: float = 0.6
+    posterior_threshold: float = 0.6
+    neighbor_radius: float = 1.5
     contamination: float = 0.1
     random_state: int = 42
 
@@ -138,12 +161,27 @@ class SOM_outlier_detection:
             raise ValueError(f"num_iterations must be >= 1, got {self.num_iterations!r}.")
         if self.learning_rate <= 0:
             raise ValueError(f"learning_rate must be > 0, got {self.learning_rate!r}.")
+        if not (0.0 <= self.prior_threshold <= 1.0):
+            raise ValueError(
+                f"prior_threshold must lie in [0.0, 1.0], got {self.prior_threshold!r}."
+            )
+        if not (0.0 <= self.posterior_threshold <= 1.0):
+            raise ValueError(
+                f"posterior_threshold must lie in [0.0, 1.0], got {self.posterior_threshold!r}."
+            )
+        if self.neighbor_radius < 0.0:
+            raise ValueError(
+                f"neighbor_radius must be >= 0.0, got {self.neighbor_radius!r}."
+            )
         if not (0.0 < self.contamination <= 0.5):
             raise ValueError(
                 f"contamination must lie in (0.0, 0.5], got {self.contamination!r}."
             )
-    #core SOM
-    def fit_predict(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+
+    def _train_som(
+        self, x: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Standardize ``x``, train the 2D Kohonen lattice, and return BMU assignments."""
         arr = np.asarray(x, dtype=np.float64)
         if arr.ndim != 2 or arr.shape[0] == 0:
             raise ValueError(f"Expected non-empty 2D array, got shape {arr.shape}.")
@@ -181,8 +219,107 @@ class SOM_outlier_detection:
             weights += (lr * influence)[:, None] * (sample - weights)
 
         diff = z[:, None, :] - weights[None, :, :]
-        q_errors = np.sqrt(np.min(np.sum(diff * diff, axis=2), axis=1))
+        sq_dists = np.sum(diff * diff, axis=2)
+        bmu_indices = np.argmin(sq_dists, axis=1)
+        q_errors = np.sqrt(sq_dists[np.arange(n_samples), bmu_indices])
+        return bmu_indices, q_errors, coords, weights
 
+    def evaluate_samples(
+        self, x: np.ndarray, labels: np.ndarray
+    ) -> dict[str, np.ndarray]:
+        """Run SITS-style global SOM evaluation with prior/posterior probabilities.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Feature matrix of shape ``(n_samples, n_features)``.
+        labels : np.ndarray
+            1D array of class labels aligned with ``x``.
+
+        Returns
+        -------
+        dict[str, np.ndarray]
+            Arrays for ``inlier_mask``, ``anomaly_scores``, ``prior_prob``,
+            ``posterior_prob``, ``som_eval`` (``'clean' | 'analyze' | 'remove'``),
+            ``som_neuron``, and ``neuron_majority_class``.
+        """
+        y = np.asarray(labels)
+        if y.ndim != 1 or len(y) != len(x):
+            raise ValueError(
+                f"labels length ({len(y)}) must match x rows ({len(x)})."
+            )
+
+        bmu_indices, _, coords, _ = self._train_som(x)
+        n_samples = len(y)
+        n_nodes = coords.shape[0]
+
+        # Precompute per-neuron class counts
+        neuron_counts: list[dict[Any, int]] = [{} for _ in range(n_nodes)]
+        neuron_totals = np.zeros(n_nodes, dtype=int)
+        for idx in range(n_samples):
+            node = int(bmu_indices[idx])
+            cls_val = y[idx].item() if isinstance(y[idx], np.generic) else y[idx]
+            neuron_counts[node][cls_val] = neuron_counts[node].get(cls_val, 0) + 1
+            neuron_totals[node] += 1
+
+        # Precompute majority class per populated neuron
+        neuron_majority: dict[int, Any] = {}
+        for node in range(n_nodes):
+            if neuron_counts[node]:
+                neuron_majority[node] = max(
+                    neuron_counts[node].items(), key=lambda kv: kv[1]
+                )[0]
+
+        # Pairwise lattice distances to find neighborhood N(k) within neighbor_radius
+        grid_dist = np.sqrt(
+            np.sum((coords[:, None, :] - coords[None, :, :]) ** 2, axis=2)
+        )
+        neighbors_by_node = [
+            np.flatnonzero(grid_dist[node] <= self.neighbor_radius)
+            for node in range(n_nodes)
+        ]
+
+        prior_prob = np.zeros(n_samples, dtype=np.float64)
+        posterior_prob = np.zeros(n_samples, dtype=np.float64)
+        eval_tags = np.empty(n_samples, dtype=object)
+        majority_out = np.empty(n_samples, dtype=object)
+
+        for idx in range(n_samples):
+            node = int(bmu_indices[idx])
+            cls_val = y[idx].item() if isinstance(y[idx], np.generic) else y[idx]
+
+            p_prior = neuron_counts[node].get(cls_val, 0) / max(int(neuron_totals[node]), 1)
+            nbrs = neighbors_by_node[node]
+            nbr_cls_count = sum(neuron_counts[int(nb)].get(cls_val, 0) for nb in nbrs)
+            nbr_total = int(neuron_totals[nbrs].sum())
+            p_post = nbr_cls_count / max(nbr_total, 1)
+
+            prior_prob[idx] = p_prior
+            posterior_prob[idx] = p_post
+            majority_out[idx] = neuron_majority.get(node, cls_val)
+
+            if p_prior < self.prior_threshold:
+                eval_tags[idx] = "remove"
+            elif p_post < self.posterior_threshold:
+                eval_tags[idx] = "analyze"
+            else:
+                eval_tags[idx] = "clean"
+
+        inlier_mask = eval_tags == "clean"
+        anomaly_scores = 1.0 - posterior_prob
+        return {
+            "inlier_mask": inlier_mask,
+            "anomaly_scores": anomaly_scores,
+            "prior_prob": prior_prob,
+            "posterior_prob": posterior_prob,
+            "som_eval": eval_tags,
+            "som_neuron": bmu_indices.astype(int),
+            "neuron_majority_class": majority_out,
+        }
+
+    # Unsupervised fallback satisfying OutlierDetector protocol
+    def fit_predict(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        _, q_errors, _, _ = self._train_som(x)
         threshold = float(np.quantile(q_errors, 1.0 - self.contamination))
         inlier_mask = q_errors <= threshold
         return inlier_mask, q_errors
@@ -214,7 +351,7 @@ def make_outlier_detector(
     )
 
 #Anomaly / Outlier detection is conducted based on extracted samples so that various algorithms is supported
-#Anomaly detection algorithm are: 
+#Anomaly detection algorithm are:
 # - Isolation Forest (https://doi.org/10.1109/TGRS.2021.3104998)
 # - Kohonen Self Organizing Maps (SOM) (https://doi.org/10.1016/j.isprsjprs.2021.04.014)
 @dataclass(frozen=True)
@@ -357,7 +494,7 @@ def filter_outliers(
     point_id_column: str = "point_id",
     feature_columns: Sequence[str] | None = None,
     detector: OutlierDetector | OutlierMethod = "isolation_forest",
-    per_class: bool = True,
+    per_class: bool | None = None,
     min_class_samples: int = 10,
     contamination: float = 0.1,
     random_state: int = 42,
@@ -387,9 +524,11 @@ def filter_outliers(
         columns except class, ID, and standard metadata/coordinate columns are used.
     detector : OutlierDetector or {'isolation_forest', 'som'}, default 'isolation_forest'
         Detector instance satisfying :class:`OutlierDetector` or method name.
-    per_class : bool, default True
+    per_class : bool, optional
         If ``True``, fits a separate detector per class in ``class_column``
-        (skipping classes with fewer than ``min_class_samples`` rows).
+        (skipping classes with fewer than ``min_class_samples`` rows). Defaults
+        to ``False`` (global SITS mode) for :class:`SOM_outlier_detection` and
+        ``True`` (per-class mode) for :class:`Isolation_forest` and other adapters.
     min_class_samples : int, default 10
         Minimum samples required in a class before outlier flagging runs.
     contamination : float, default 0.1
@@ -411,7 +550,21 @@ def filter_outliers(
     if df.empty:
         raise ValueError("Input training table is empty.")
 
-    if per_class and class_column not in df.columns:
+    det: OutlierDetector = (
+        make_outlier_detector(
+            detector,
+            contamination=contamination,
+            random_state=random_state,
+            **detector_kwargs,
+        )
+        if isinstance(detector, str)
+        else detector
+    )
+    method_name = _detector_label(detector)
+    use_sits_som = isinstance(det, SOM_outlier_detection) and per_class is not True
+    run_per_class = (not use_sits_som) if per_class is None else per_class
+
+    if (run_per_class or use_sits_som) and class_column not in df.columns:
         raise ValueError(
             f"class_column {class_column!r} not found in columns {list(df.columns)}."
         )
@@ -430,48 +583,77 @@ def filter_outliers(
     if missing:
         raise ValueError(f"feature_columns missing from DataFrame: {missing}.")
 
-    det: OutlierDetector = (
-        make_outlier_detector(
-            detector,
-            contamination=contamination,
-            random_state=random_state,
-            **detector_kwargs,
-        )
-        if isinstance(detector, str)
-        else detector
-    )
-    method_name = _detector_label(detector)
-
     inlier_series = pd.Series(True, index=df.index, dtype=bool)
     score_series = pd.Series(0.0, index=df.index, dtype=float)
+    som_extra_cols: dict[str, pd.Series] = {}
 
-    def _run_group(group_idx: pd.Index) -> None:
-        sub = df.loc[group_idx, feat_cols]
+    if use_sits_som:
+        assert isinstance(det, SOM_outlier_detection)
+        sub = df[feat_cols]
         valid_rows = sub.notna().all(axis=1)
         valid_idx = sub.index[valid_rows]
         invalid_idx = sub.index[~valid_rows]
+
+        som_eval_s = pd.Series("clean", index=df.index, dtype=object)
+        prior_s = pd.Series(np.nan, index=df.index, dtype=float)
+        post_s = pd.Series(np.nan, index=df.index, dtype=float)
+        neuron_s = pd.Series(-1, index=df.index, dtype=int)
+        maj_s = pd.Series(np.nan, index=df.index, dtype=object)
+
         if len(invalid_idx) > 0:
             inlier_series.loc[invalid_idx] = False
             score_series.loc[invalid_idx] = np.nan
+            som_eval_s.loc[invalid_idx] = "remove"
 
-        if len(valid_idx) < min_class_samples:
-            return
+        if len(valid_idx) >= min_class_samples:
+            x = sub.loc[valid_idx].to_numpy(dtype=np.float64)
+            y = df.loc[valid_idx, class_column].to_numpy()
+            som_res = det.evaluate_samples(x, y)
+            inlier_series.loc[valid_idx] = som_res["inlier_mask"]
+            score_series.loc[valid_idx] = som_res["anomaly_scores"]
+            som_eval_s.loc[valid_idx] = som_res["som_eval"]
+            prior_s.loc[valid_idx] = som_res["prior_prob"]
+            post_s.loc[valid_idx] = som_res["posterior_prob"]
+            neuron_s.loc[valid_idx] = som_res["som_neuron"]
+            maj_s.loc[valid_idx] = som_res["neuron_majority_class"]
 
-        x = sub.loc[valid_idx].to_numpy(dtype=np.float64)
-        mask, scores = det.fit_predict(x)
-        inlier_series.loc[valid_idx] = mask
-        score_series.loc[valid_idx] = scores
-
-    if per_class:
-        for _, grp in df.groupby(class_column, sort=True):
-            _run_group(grp.index)
+        som_extra_cols = {
+            "som_eval": som_eval_s,
+            "prior_prob": prior_s,
+            "posterior_prob": post_s,
+            "neuron_majority_class": maj_s,
+            "som_neuron": neuron_s,
+        }
     else:
-        _run_group(df.index)
+        def _run_group(group_idx: pd.Index) -> None:
+            sub = df.loc[group_idx, feat_cols]
+            valid_rows = sub.notna().all(axis=1)
+            valid_idx = sub.index[valid_rows]
+            invalid_idx = sub.index[~valid_rows]
+            if len(invalid_idx) > 0:
+                inlier_series.loc[invalid_idx] = False
+                score_series.loc[invalid_idx] = np.nan
+
+            if len(valid_idx) < min_class_samples:
+                return
+
+            x = sub.loc[valid_idx].to_numpy(dtype=np.float64)
+            mask, scores = det.fit_predict(x)
+            inlier_series.loc[valid_idx] = mask
+            score_series.loc[valid_idx] = scores
+
+        if run_per_class:
+            for _, grp in df.groupby(class_column, sort=True):
+                _run_group(grp.index)
+        else:
+            _run_group(df.index)
 
     flagged = df.copy()
     flagged["is_outlier"] = ~inlier_series
     flagged["anomaly_score"] = score_series
     flagged["outlier_method"] = method_name
+    for col_name, col_series in som_extra_cols.items():
+        flagged[col_name] = col_series
 
     outliers = flagged.loc[flagged["is_outlier"]].copy()
 
@@ -687,7 +869,7 @@ def plot_outlier_tsne(
     fig.update_traces(marker={"size": marker_size})
     return fig
 
-# CSV extraction 
+# CSV extraction
 def extract_samples_to_csv(
     image: ee.Image,
     training_data: ee.FeatureCollection,

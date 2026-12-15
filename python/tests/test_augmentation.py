@@ -12,10 +12,10 @@ import pytest
 
 from ccdc_segment.augmentation import (
     GOOGLE_EMBEDDING_COLLECTION,
-    IsolationForestDetector,
+    Isolation_forest,
     OutlierFilterResult,
     SimilaritySearchResult,
-    SOMOutlierDetector,
+    SOM_outlier_detection,
     compute_outlier_tsne,
     dataframe_to_feature_collection,
     extract_samples_to_csv,
@@ -88,24 +88,56 @@ def test_isolation_forest_flags_without_dropping_and_assigns_point_id() -> None:
     assert res.summary["flagged"].sum() == len(res.outliers)
 
 
-def test_som_detector_flags_injected_outliers() -> None:
-    df, outlier_idx = _synthetic_clustered_df()
+def test_som_sits_global_flags_mislabeled_samples() -> None:
+    """SITS-style global SOM flags cross-class mislabeled points as 'remove'."""
+    rng = np.random.default_rng(7)
+    c1 = rng.normal(loc=[0.1, 0.8, 0.1], scale=0.02, size=(40, 3))
+    c2 = rng.normal(loc=[0.9, 0.1, 0.8], scale=0.02, size=(40, 3))
+    rows: list[dict[str, Any]] = []
+    for p in c1:
+        rows.append({"class_id": 1, "BLUE": p[0], "NIR": p[1], "SWIR1": p[2]})
+    for p in c2:
+        rows.append({"class_id": 2, "BLUE": p[0], "NIR": p[1], "SWIR1": p[2]})
+
+    # Inject 2 mislabeled samples: spectrally class 1 but labeled 2, and vice versa
+    mis_1_as_2 = len(rows)
+    rows.append({"class_id": 2, "BLUE": 0.1, "NIR": 0.8, "SWIR1": 0.1})
+    mis_2_as_1 = len(rows)
+    rows.append({"class_id": 1, "BLUE": 0.9, "NIR": 0.1, "SWIR1": 0.8})
+
+    df = pd.DataFrame(rows)
     df["point_id"] = [f"PT_{i:03d}" for i in range(len(df))]
 
     res = filter_outliers(
         df,
         class_column="class_id",
         detector="som",
-        contamination=0.1,
         grid_shape=(4, 4),
-        num_iterations=150,
+        num_iterations=300,
+        prior_threshold=0.6,
+        posterior_threshold=0.6,
         random_state=42,
     )
     # Existing point_id is preserved untouched
     assert list(res.flagged["point_id"]) == list(df["point_id"])
     assert (res.flagged["outlier_method"] == "som").all()
-    for idx in outlier_idx:
-        assert bool(res.flagged.loc[idx, "is_outlier"]), f"Expected SOM to flag outlier row {idx}"
+    assert {"som_eval", "prior_prob", "posterior_prob", "neuron_majority_class", "som_neuron"}.issubset(
+        res.flagged.columns
+    )
+    # Both mislabeled samples are caught as 'remove' and point to their true cluster class
+    assert res.flagged.loc[mis_1_as_2, "som_eval"] == "remove"
+    assert bool(res.flagged.loc[mis_1_as_2, "is_outlier"])
+    assert res.flagged.loc[mis_1_as_2, "neuron_majority_class"] == 1
+    assert res.flagged.loc[mis_2_as_1, "som_eval"] == "remove"
+    assert bool(res.flagged.loc[mis_2_as_1, "is_outlier"])
+    assert res.flagged.loc[mis_2_as_1, "neuron_majority_class"] == 2
+    # Clean samples should dominate
+    assert (res.flagged.iloc[:80]["som_eval"] == "clean").mean() > 0.85
+
+    # t-SNE helper ignores SOM diagnostic columns and preserves point_id
+    tsne_df = compute_outlier_tsne(res, n_components=2, random_state=42)
+    assert len(tsne_df) == len(df)
+    assert set(res.outliers["point_id"]).issubset(set(tsne_df["point_id"]))
 
 
 def test_filter_outliers_writes_csv_and_geojson_and_skips_small_classes(tmp_path: Path) -> None:
@@ -129,7 +161,7 @@ def test_filter_outliers_writes_csv_and_geojson_and_skips_small_classes(tmp_path
     res = filter_outliers(
         in_csv,
         class_column="class_id",
-        detector=IsolationForestDetector(contamination=0.1, random_state=0),
+        detector=Isolation_forest(contamination=0.1, random_state=0),
         min_class_samples=10,
         output_csv=out_csv,
         output_geojson=out_geojson,
@@ -188,14 +220,16 @@ def test_tsne_computation_and_plotly_figure() -> None:
 
 
 def test_make_outlier_detector_and_validation() -> None:
-    assert isinstance(make_outlier_detector("isolation_forest"), IsolationForestDetector)
-    assert isinstance(make_outlier_detector("som"), SOMOutlierDetector)
+    assert isinstance(make_outlier_detector("isolation_forest"), Isolation_forest)
+    assert isinstance(make_outlier_detector("som"), SOM_outlier_detection)
     with pytest.raises(ValueError, match="Unsupported"):
         make_outlier_detector("dbscan")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="contamination"):
-        IsolationForestDetector(contamination=0.8)
+        Isolation_forest(contamination=0.8)
     with pytest.raises(ValueError, match="grid_shape"):
-        SOMOutlierDetector(grid_shape=(0, 3))
+        SOM_outlier_detection(grid_shape=(0, 3))
+    with pytest.raises(ValueError, match="prior_threshold"):
+        SOM_outlier_detection(prior_threshold=1.5)
 
 
 def test_extract_samples_to_csv_delegates_to_luma_ge(

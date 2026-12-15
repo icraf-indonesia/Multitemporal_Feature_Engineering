@@ -1,31 +1,33 @@
-"""Stage 2 & 3 sensor-agnostic CCDC temporal segmentation subpackage."""
+"""Sensor-agnostic CCDC temporal segmentation subpackage."""
 
 from __future__ import annotations
 
-from ccdc_segment.ccdc.fit import load_ccdc_mosaic, prepare_ccdc_for_export, run_ccdc
-from ccdc_segment.ccdc.model import CCDCModel
-from ccdc_segment.ccdc.reconstruct import (
-    fill_isolated,
-    get_harmonics,
-    get_multi_year_stacks,
-    get_synthetic_stack,
-    nearest_segment,
-)
-from ccdc_segment.ccdc.specs import (
+from ccdc_segment.ccdc.core import (
+    BandCase,
+    CCDCModel,
     CCDCParams,
     CCDCProfile,
     ReflectanceBounds,
     SegmentMatch,
+    load_ccdc_mosaic,
+    prepare_ccdc_for_export,
+    run_ccdc,
 )
-from ccdc_segment.ccdc.stability import stable_in_period
-from python.src.ccdc_segment.ccdc.trajectory_features import (
+from ccdc_segment.ccdc.reconstruct_trajectory import (
     TRAJECTORY_INDICES,
     extract_break_mask,
+    fill_isolated,
+    get_harmonics,
+    get_multi_year_stacks,
     get_multi_year_trajectories,
+    get_synthetic_stack,
     get_trajectory_features,
+    nearest_segment,
+    stable_in_period,
 )
 
 __all__ = [
+    "BandCase",
     "CCDCModel",
     "CCDCParams",
     "CCDCProfile",

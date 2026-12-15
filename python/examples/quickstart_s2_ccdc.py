@@ -7,13 +7,17 @@ Run after authenticating Google Earth Engine (``earthengine authenticate``):
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import ee
 
-from ccdc_segment.ccdc import CCDCModel, CCDCParams, CCDCProfile
-from ccdc_segment.config import ProjectConfig
-from ccdc_segment.inputs import composite, s2
+# Make the sibling package importable when this example is run directly.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from ccdc_segment.ccdc import CCDCModel, CCDCParams, CCDCProfile  # noqa: E402
+from ccdc_segment.config import ProjectConfig  # noqa: E402
+from ccdc_segment.inputs import composite, s2  # noqa: E402
 
 
 def main() -> None:
@@ -24,7 +28,8 @@ def main() -> None:
     cfg = ProjectConfig.from_json(cfg_path)
     aoi = cfg.resolve_aoi()
 
-    # Stage 1: Sentinel-2 L2A + Cloud Score+ harmonized to 6 bands on 0..10000 scale for CCDC
+    # Stage 1: Sentinel-2 L2A + Cloud Score+ powered by luma_ge preprocessing
+    # Set apply_brdf=True / apply_topo_correction=True to enable RTLSR BRDF & SCSc
     s2_col = s2.get_collection(
         aoi,
         start_date="2020-01-01",
@@ -32,6 +37,8 @@ def main() -> None:
         clear_threshold=0.60,
         qa_band="cs_cdf",
         reflectance_scale=10000.0,
+        apply_brdf=True,
+        apply_topo_correction=False,
     )
 
     # Optional Stage 2 pre-aggregation: monthly medians reduce noise and EECU cost

@@ -1,6 +1,6 @@
-"""Training data augmentation: Google Embedding similarity search & local outlier filtering.
+"""Training data augmentation: Google Embedding similarity search, outlier flagging & t-SNE inspection.
 
-Designed around a CSV-first workflow compatible with ``luma_ge``:
+Designed around a CSV-first, human-in-the-loop workflow compatible with ``luma_ge``:
 
 1. **Similarity search (GEE)**: :func:`search_similar_samples` finds new
    candidate training points from ``GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL`` using
@@ -8,15 +8,21 @@ Designed around a CSV-first workflow compatible with ``luma_ge``:
 2. **Feature extraction to CSV (GEE -> local)**: :func:`extract_samples_to_csv`
    delegates to ``luma_ge.sample_data_quality.sample_quality`` to sample a
    feature stack and write a tabular CSV usable by local tools (e.g., RFECV).
-3. **Outlier detection (local)**: :func:`filter_outliers` runs a swappable
-   :class:`OutlierDetector` adapter (:class:`IsolationForestDetector` or
-   :class:`SOMOutlierDetector`) on the CSV/DataFrame and preserves the exact
-   column schema so the cleaned table feeds directly into ``luma_ge`` RFECV or
-   back into GEE via :func:`dataframe_to_feature_collection`.
+3. **Outlier detection & flagging (local, non-destructive)**:
+   :func:`filter_outliers` runs a swappable :class:`OutlierDetector` adapter
+   (:class:`IsolationForestDetector` or :class:`SOMOutlierDetector`), assigns a
+   ``point_id`` if missing, appends ``is_outlier`` and ``anomaly_score`` without
+   dropping any rows, and optionally exports the full flagged table to CSV
+   and/or GeoJSON so human annotators decide which samples to remove.
+4. **Visual inspection (local)**: :func:`compute_outlier_tsne` and
+   :func:`plot_outlier_tsne` project the flagged table into 2D/3D t-SNE space
+   with ``point_id``, ``anomaly_score``, and ``is_outlier`` preserved for
+   interactive inspection.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +32,8 @@ import ee
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
+from sklearn.manifold import TSNE
+from sklearn.preprocessing import StandardScaler
 
 GOOGLE_EMBEDDING_COLLECTION: str = "GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL"
 GOOGLE_EMBEDDING_BANDS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(64))
@@ -44,9 +52,19 @@ _NON_FEATURE_COLUMNS: frozenset[str] = frozenset(
         "y",
         "id",
         "fid",
+        "point_id",
         "class_name",
         "lulc_type",
+        "is_outlier",
+        "anomaly_score",
+        "outlier_method",
     }
+)
+
+_COORD_COLUMN_PAIRS: tuple[tuple[str, str], ...] = (
+    ("lon", "lat"),
+    ("longitude", "latitude"),
+    ("x", "y"),
 )
 
 
@@ -65,8 +83,9 @@ class OutlierDetector(Protocol):
         -------
         tuple[np.ndarray, np.ndarray]
             ``(inlier_mask, anomaly_scores)`` where ``inlier_mask`` is a 1D
-            boolean array (``True`` = keep) and ``anomaly_scores`` is a 1D float
-            array where larger values indicate stronger anomalies.
+            boolean array (``True`` = inlier, ``False`` = flagged outlier) and
+            ``anomaly_scores`` is a 1D float array where larger values indicate
+            stronger anomalies.
         """
         ...
 
@@ -136,7 +155,7 @@ class SOMOutlierDetector:
         if arr.ndim != 2 or arr.shape[0] == 0:
             raise ValueError(f"Expected non-empty 2D array, got shape {arr.shape}.")
 
-        n_samples, n_features = arr.shape
+        n_samples, _ = arr.shape
         mean = arr.mean(axis=0)
         std = arr.std(axis=0)
         std = np.where(std > 1e-12, std, 1.0)
@@ -146,18 +165,12 @@ class SOMOutlierDetector:
         n_nodes = rows * cols
         rng = np.random.default_rng(self.random_state)
 
-        # Initialize node weights from random input samples (with replacement if small)
         init_idx = rng.choice(n_samples, size=n_nodes, replace=n_nodes > n_samples)
         weights = z[init_idx].copy()
 
-        # Precompute 2D lattice coordinates for Gaussian neighborhood updates
         grid_r, grid_c = np.meshgrid(np.arange(rows), np.arange(cols), indexing="ij")
         coords = np.stack([grid_r.ravel(), grid_c.ravel()], axis=1).astype(np.float64)
-        sigma0 = (
-            float(self.sigma)
-            if self.sigma is not None
-            else max(rows, cols) / 2.0
-        )
+        sigma0 = float(self.sigma) if self.sigma is not None else max(rows, cols) / 2.0
         sigma0 = max(sigma0, 1e-3)
         time_const = float(self.num_iterations) / max(np.log(sigma0 + 1.0), 1.0)
 
@@ -174,14 +187,17 @@ class SOMOutlierDetector:
             influence = np.exp(-node_dist_sq / (2.0 * rad * rad))
             weights += (lr * influence)[:, None] * (sample - weights)
 
-        # Quantization error: distance from each sample to its nearest SOM neuron
-        # Shape: (n_samples, n_nodes)
         diff = z[:, None, :] - weights[None, :, :]
         q_errors = np.sqrt(np.min(np.sum(diff * diff, axis=2), axis=1))
 
         threshold = float(np.quantile(q_errors, 1.0 - self.contamination))
         inlier_mask = q_errors <= threshold
         return inlier_mask, q_errors
+
+
+# Aliases preserving user-preferred names
+Isolation_forest = IsolationForestDetector
+SOM_outlier_detection = SOMOutlierDetector
 
 
 def make_outlier_detector(
@@ -212,25 +228,49 @@ def make_outlier_detector(
 
 
 # ---------------------------------------------------------------------------
-# Local CSV / DataFrame outlier filtering
+# Local CSV / DataFrame outlier detection & flagging (non-destructive)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class OutlierFilterResult:
-    """Outputs of :func:`filter_outliers`."""
+    """Non-destructive flagging outputs of :func:`filter_outliers`.
 
-    cleaned: pd.DataFrame
-    removed: pd.DataFrame
+    Attributes
+    ----------
+    flagged : pd.DataFrame
+        Full input table with all rows preserved, ``point_id`` ensured, and
+        ``is_outlier``, ``anomaly_score``, and ``outlier_method`` columns added.
+    outliers : pd.DataFrame
+        Subset of ``flagged`` where ``is_outlier == True`` for quick review.
+    scores : pd.Series
+        Anomaly score per row (aligned to ``flagged.index``).
+    inlier_mask : pd.Series
+        Boolean mask (``True`` = inlier, ``False`` = flagged outlier).
+    summary : pd.DataFrame
+        Per-class counts (``total``, ``inliers``, ``flagged``, ``flagged_pct``).
+    feature_columns : tuple[str, ...]
+        Predictor columns evaluated by the outlier detector.
+    point_id_column : str
+        Name of the sample identifier column in ``flagged``.
+    """
+
+    flagged: pd.DataFrame
+    outliers: pd.DataFrame
     scores: pd.Series
     inlier_mask: pd.Series
     summary: pd.DataFrame
     feature_columns: tuple[str, ...]
+    point_id_column: str = "point_id"
 
 
-def _infer_feature_columns(df: pd.DataFrame, class_column: str) -> list[str]:
-    """Select numeric predictor columns excluding class label and metadata columns."""
-    exclude = _NON_FEATURE_COLUMNS | {class_column.lower()}
+def _infer_feature_columns(
+    df: pd.DataFrame,
+    class_column: str,
+    point_id_column: str = "point_id",
+) -> list[str]:
+    """Select numeric predictor columns excluding class, ID, and metadata columns."""
+    exclude = _NON_FEATURE_COLUMNS | {class_column.lower(), point_id_column.lower()}
     cols: list[str] = []
     for col in df.columns:
         if str(col).lower() in exclude:
@@ -240,10 +280,96 @@ def _infer_feature_columns(df: pd.DataFrame, class_column: str) -> list[str]:
     return cols
 
 
+def _resolve_coord_columns(
+    df: pd.DataFrame,
+    lon_column: str | None = None,
+    lat_column: str | None = None,
+) -> tuple[str, str] | None:
+    """Resolve ``(lon_col, lat_col)`` explicitly or by common naming conventions."""
+    if (lon_column is None) != (lat_column is None):
+        raise ValueError("Provide both lon_column and lat_column, or neither.")
+    if lon_column is not None and lat_column is not None:
+        missing = [c for c in (lon_column, lat_column) if c not in df.columns]
+        if missing:
+            raise ValueError(f"Coordinate column(s) missing from DataFrame: {missing}.")
+        return lon_column, lat_column
+
+    lower_map = {str(c).lower(): c for c in df.columns}
+    for lon_key, lat_key in _COORD_COLUMN_PAIRS:
+        if lon_key in lower_map and lat_key in lower_map:
+            return lower_map[lon_key], lower_map[lat_key]
+    return None
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    """Convert NumPy / pandas scalars and NaNs into strict JSON-safe Python types."""
+    if value is None:
+        return None
+    if isinstance(value, float | np.floating) and np.isnan(value):
+        return None
+    if isinstance(value, np.generic):
+        return value.item()
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return value
+
+
+def _write_flagged_geojson(
+    df: pd.DataFrame,
+    output_path: str | Path,
+    *,
+    lon_column: str | None = None,
+    lat_column: str | None = None,
+) -> Path:
+    """Export a flagged DataFrame or GeoDataFrame to a GeoJSON FeatureCollection."""
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    has_geom_col = "geometry" in df.columns and hasattr(df, "crs")
+    if has_geom_col:
+        getattr(df, "to_file")(out_path, driver="GeoJSON")
+        return out_path
+
+    coords = _resolve_coord_columns(df, lon_column=lon_column, lat_column=lat_column)
+    features: list[dict[str, Any]] = []
+    for record in df.to_dict(orient="records"):
+        props = {
+            str(k): _sanitize_json_value(v)
+            for k, v in record.items()
+            if str(k) != "geometry"
+        }
+        geom: dict[str, Any] | None = None
+        if coords is not None:
+            lon_val = props.get(coords[0])
+            lat_val = props.get(coords[1])
+            if lon_val is not None and lat_val is not None:
+                geom = {"type": "Point", "coordinates": [float(lon_val), float(lat_val)]}
+        features.append({"type": "Feature", "geometry": geom, "properties": props})
+
+    payload = {"type": "FeatureCollection", "features": features}
+    with out_path.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    return out_path
+
+
+def _detector_label(detector: OutlierDetector | str) -> str:
+    if isinstance(detector, str):
+        return detector.strip().lower()
+    if isinstance(detector, IsolationForestDetector):
+        return "isolation_forest"
+    if isinstance(detector, SOMOutlierDetector):
+        return "som"
+    return type(detector).__name__
+
+
 def filter_outliers(
     data: pd.DataFrame | str | Path,
     *,
     class_column: str = "class_id",
+    point_id_column: str = "point_id",
     feature_columns: Sequence[str] | None = None,
     detector: OutlierDetector | OutlierMethod = "isolation_forest",
     per_class: bool = True,
@@ -251,38 +377,48 @@ def filter_outliers(
     contamination: float = 0.1,
     random_state: int = 42,
     output_csv: str | Path | None = None,
+    output_geojson: str | Path | None = None,
+    lon_column: str | None = None,
+    lat_column: str | None = None,
     **detector_kwargs: Any,
 ) -> OutlierFilterResult:
-    """Filter spectral/feature outliers from a training-sample CSV or DataFrame.
+    """Detect and flag spectral/feature outliers in a training table (non-destructive).
 
-    Runs entirely locally (no GEE calls) and preserves all columns of the input
-    table so ``result.cleaned`` feeds directly into ``luma_ge.predictor.RFE_CV``
-    or other tabular analyses.
+    All rows are preserved so human annotators can review flagged outliers by
+    ``point_id`` and decide which samples to remove. When ``point_id_column`` is
+    not present in ``data``, sequential 1-based IDs are assigned automatically.
 
     Parameters
     ----------
     data : pd.DataFrame or path-like
-        Input training table or path to a CSV file (one row per sample).
+        Input training table (DataFrame / GeoDataFrame) or CSV file path.
     class_column : str, default 'class_id'
         Column containing class labels.
+    point_id_column : str, default 'point_id'
+        Identifier column preserved if present, or auto-assigned (``1..N``) at
+        column index 0 when missing.
     feature_columns : Sequence[str], optional
         Columns passed to the outlier detector. When ``None``, all numeric
-        columns except ``class_column`` and standard metadata/coordinate columns
-        are used.
+        columns except class, ID, and standard metadata/coordinate columns are used.
     detector : OutlierDetector or {'isolation_forest', 'som'}, default 'isolation_forest'
-        Either a detector instance satisfying :class:`OutlierDetector` or a
-        method name.
+        Detector instance satisfying :class:`OutlierDetector` or method name.
     per_class : bool, default True
         If ``True``, fits a separate detector per class in ``class_column``
         (skipping classes with fewer than ``min_class_samples`` rows).
     min_class_samples : int, default 10
-        Minimum samples required in a class before outlier pruning is applied.
+        Minimum samples required in a class before outlier flagging runs.
     contamination : float, default 0.1
         Expected outlier fraction when ``detector`` is given as a string name.
     random_state : int, default 42
         Random seed when ``detector`` is given as a string name.
     output_csv : path-like, optional
-        If provided, writes ``result.cleaned`` to this CSV path (``index=False``).
+        If provided, writes the **full flagged table** to CSV (``index=False``).
+    output_geojson : path-like, optional
+        If provided, writes the **full flagged table** to GeoJSON (using an
+        existing GeoDataFrame ``geometry`` column or ``lon_column``/``lat_column``).
+    lon_column, lat_column : str, optional
+        Explicit coordinate columns for GeoJSON export (auto-detected from
+        ``lon/lat``, ``longitude/latitude``, or ``x/y`` when omitted).
     **detector_kwargs : Any
         Additional keyword arguments forwarded to :func:`make_outlier_detector`.
     """
@@ -295,10 +431,13 @@ def filter_outliers(
             f"class_column {class_column!r} not found in columns {list(df.columns)}."
         )
 
+    if point_id_column not in df.columns:
+        df.insert(0, point_id_column, np.arange(1, len(df) + 1, dtype=int))
+
     feat_cols = (
         list(feature_columns)
         if feature_columns is not None
-        else _infer_feature_columns(df, class_column)
+        else _infer_feature_columns(df, class_column, point_id_column=point_id_column)
     )
     if not feat_cols:
         raise ValueError("No numeric feature columns found for outlier detection.")
@@ -316,6 +455,7 @@ def filter_outliers(
         if isinstance(detector, str)
         else detector
     )
+    method_name = _detector_label(detector)
 
     inlier_series = pd.Series(True, index=df.index, dtype=bool)
     score_series = pd.Series(0.0, index=df.index, dtype=float)
@@ -343,34 +483,38 @@ def filter_outliers(
     else:
         _run_group(df.index)
 
-    cleaned = df.loc[inlier_series].copy()
-    removed = df.loc[~inlier_series].copy()
+    flagged = df.copy()
+    flagged["is_outlier"] = ~inlier_series
+    flagged["anomaly_score"] = score_series
+    flagged["outlier_method"] = method_name
+
+    outliers = flagged.loc[flagged["is_outlier"]].copy()
 
     summary_rows: list[dict[str, Any]] = []
-    if class_column in df.columns:
-        for cls_val, grp in df.groupby(class_column, sort=True):
+    if class_column in flagged.columns:
+        for cls_val, grp in flagged.groupby(class_column, sort=True):
             total = len(grp)
-            kept = int(inlier_series.loc[grp.index].sum())
-            rem = total - kept
+            n_flagged = int(grp["is_outlier"].sum())
+            n_inliers = total - n_flagged
             summary_rows.append(
                 {
                     class_column: cls_val,
                     "total": total,
-                    "kept": kept,
-                    "removed": rem,
-                    "removed_pct": round(100.0 * rem / total, 2) if total else 0.0,
+                    "inliers": n_inliers,
+                    "flagged": n_flagged,
+                    "flagged_pct": round(100.0 * n_flagged / total, 2) if total else 0.0,
                 }
             )
     else:
-        total = len(df)
-        kept = int(inlier_series.sum())
-        rem = total - kept
+        total = len(flagged)
+        n_flagged = int(flagged["is_outlier"].sum())
+        n_inliers = total - n_flagged
         summary_rows.append(
             {
                 "total": total,
-                "kept": kept,
-                "removed": rem,
-                "removed_pct": round(100.0 * rem / total, 2) if total else 0.0,
+                "inliers": n_inliers,
+                "flagged": n_flagged,
+                "flagged_pct": round(100.0 * n_flagged / total, 2) if total else 0.0,
             }
         )
     summary_df = pd.DataFrame(summary_rows)
@@ -378,16 +522,191 @@ def filter_outliers(
     if output_csv is not None:
         out_path = Path(output_csv)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        cleaned.to_csv(out_path, index=False)
+        flagged.to_csv(out_path, index=False)
+
+    if output_geojson is not None:
+        _write_flagged_geojson(
+            flagged,
+            output_geojson,
+            lon_column=lon_column,
+            lat_column=lat_column,
+        )
 
     return OutlierFilterResult(
-        cleaned=cleaned,
-        removed=removed,
+        flagged=flagged,
+        outliers=outliers,
         scores=score_series,
         inlier_mask=inlier_series,
         summary=summary_df,
         feature_columns=tuple(feat_cols),
+        point_id_column=point_id_column,
     )
+
+
+# ---------------------------------------------------------------------------
+# Local t-SNE visual inspection for flagged outliers
+# ---------------------------------------------------------------------------
+
+
+def compute_outlier_tsne(
+    data: pd.DataFrame | OutlierFilterResult,
+    *,
+    class_column: str = "class_id",
+    point_id_column: str = "point_id",
+    feature_columns: Sequence[str] | None = None,
+    n_components: int = 2,
+    perplexity: float = 30.0,
+    max_samples: int | None = 3000,
+    random_state: int = 42,
+) -> pd.DataFrame:
+    """Compute 2D or 3D t-SNE coordinates on a flagged sample table.
+
+    Unlike ``luma_ge.sample_data_quality.sample_quality.compute_tsne_coordinates``,
+    this runs entirely locally without GEE objects, preserves ``point_id``,
+    ``is_outlier``, and ``anomaly_score``, and guarantees all flagged outliers
+    are retained when ``max_samples`` subsampling is active.
+    """
+    if isinstance(data, OutlierFilterResult):
+        df = data.flagged.copy()
+        feat_cols = list(feature_columns) if feature_columns is not None else list(data.feature_columns)
+        pid_col = data.point_id_column
+    else:
+        df = data.copy()
+        pid_col = point_id_column
+        feat_cols = (
+            list(feature_columns)
+            if feature_columns is not None
+            else _infer_feature_columns(df, class_column, point_id_column=pid_col)
+        )
+
+    if n_components not in (2, 3):
+        raise ValueError(f"n_components must be 2 or 3, got {n_components!r}.")
+    if df.empty or not feat_cols:
+        raise ValueError("Input table must be non-empty and contain numeric feature columns.")
+
+    if pid_col not in df.columns:
+        df.insert(0, pid_col, np.arange(1, len(df) + 1, dtype=int))
+    if "is_outlier" not in df.columns:
+        df["is_outlier"] = False
+    if "anomaly_score" not in df.columns:
+        df["anomaly_score"] = np.nan
+
+    clean = df.dropna(subset=feat_cols).copy()
+    if len(clean) < 4:
+        raise ValueError(f"t-SNE requires at least 4 valid rows, got {len(clean)}.")
+
+    # Subsample inliers if needed, always preserving all flagged outliers
+    if max_samples is not None and len(clean) > max_samples:
+        flagged_rows = clean.loc[clean["is_outlier"].astype(bool)]
+        inlier_rows = clean.loc[~clean["is_outlier"].astype(bool)]
+        remaining = max(0, max_samples - len(flagged_rows))
+        if remaining == 0:
+            sub = flagged_rows.iloc[:max_samples].copy()
+        elif remaining < len(inlier_rows):
+            sampled_inliers = inlier_rows.sample(n=remaining, random_state=random_state)
+            sub = pd.concat([flagged_rows, sampled_inliers], axis=0)
+        else:
+            sub = clean
+    else:
+        sub = clean
+
+    n_samples = len(sub)
+    effective_perplexity = float(min(perplexity, max(2.0, (n_samples - 1) / 3.0)))
+
+    x_scaled = StandardScaler().fit_transform(sub[feat_cols].to_numpy(dtype=np.float64))
+    tsne = TSNE(
+        n_components=n_components,
+        perplexity=effective_perplexity,
+        random_state=random_state,
+        init="pca",
+        learning_rate="auto",
+    )
+    coords = tsne.fit_transform(x_scaled)
+
+    keep_meta = [c for c in (pid_col, class_column, "is_outlier", "anomaly_score") if c in sub.columns]
+    out = sub[keep_meta].reset_index(drop=True).copy()
+    out["outlier_status"] = np.where(out["is_outlier"].astype(bool), "Outlier", "Inlier")
+    for idx in range(n_components):
+        out[f"TSNE_{idx + 1}"] = coords[:, idx]
+    return out
+
+
+def plot_outlier_tsne(
+    data: pd.DataFrame | OutlierFilterResult,
+    *,
+    class_column: str = "class_id",
+    point_id_column: str = "point_id",
+    feature_columns: Sequence[str] | None = None,
+    n_components: int = 2,
+    perplexity: float = 30.0,
+    max_samples: int | None = 3000,
+    random_state: int = 42,
+    title: str | None = None,
+    marker_size: int = 7,
+    opacity: float = 0.8,
+) -> Any:
+    """Create an interactive Plotly t-SNE scatter plot highlighting flagged outliers.
+
+    Colors points by ``class_column``, distinguishes inliers vs. outliers by
+    marker symbol, and includes ``point_id``, ``anomaly_score``, and
+    ``outlier_status`` in hover tooltips for human-in-the-loop review.
+    """
+    import plotly.express as px
+
+    coords_df = compute_outlier_tsne(
+        data,
+        class_column=class_column,
+        point_id_column=point_id_column,
+        feature_columns=feature_columns,
+        n_components=n_components,
+        perplexity=perplexity,
+        max_samples=max_samples,
+        random_state=random_state,
+    )
+    pid_col = data.point_id_column if isinstance(data, OutlierFilterResult) else point_id_column
+    color_col = class_column if class_column in coords_df.columns else "outlier_status"
+    coords_df[color_col] = coords_df[color_col].astype(str)
+
+    hover_cols = [
+        c
+        for c in (pid_col, class_column, "anomaly_score", "outlier_status")
+        if c in coords_df.columns
+    ]
+    n_outliers = int(coords_df["is_outlier"].astype(bool).sum())
+    plot_title = (
+        title
+        or f"t-SNE {n_components}D Outlier Inspection (n={len(coords_df)}, flagged={n_outliers})"
+    )
+
+    symbol_map = {"Inlier": "circle", "Outlier": "x"}
+    if n_components == 3:
+        fig = px.scatter_3d(
+            coords_df,
+            x="TSNE_1",
+            y="TSNE_2",
+            z="TSNE_3",
+            color=color_col,
+            symbol="outlier_status",
+            symbol_map=symbol_map,
+            hover_data=hover_cols,
+            title=plot_title,
+            opacity=opacity,
+        )
+    else:
+        fig = px.scatter(
+            coords_df,
+            x="TSNE_1",
+            y="TSNE_2",
+            color=color_col,
+            symbol="outlier_status",
+            symbol_map=symbol_map,
+            hover_data=hover_cols,
+            title=plot_title,
+            opacity=opacity,
+        )
+
+    fig.update_traces(marker={"size": marker_size})
+    return fig
 
 
 # ---------------------------------------------------------------------------
@@ -443,10 +762,7 @@ def dataframe_to_feature_collection(
 
     features: list[ee.Feature] = []
     for record in df.to_dict(orient="records"):
-        props = {
-            k: (None if pd.isna(v) else (v.item() if isinstance(v, np.generic) else v))
-            for k, v in record.items()
-        }
+        props = {str(k): _sanitize_json_value(v) for k, v in record.items()}
         geom = None
         if lon_column is not None and lat_column is not None:
             geom = ee.Geometry.Point([float(props[lon_column]), float(props[lat_column])])
@@ -491,45 +807,7 @@ def search_similar_samples(
     seed: int = 42,
     tile_scale: int = 4,
 ) -> SimilaritySearchResult:
-    """Augment training samples via cosine similarity on Google Satellite Embeddings.
-
-    Loads ``GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL`` for ``year``, computes each
-    class's unit-normalized mean embedding vector from ``seed_samples``, scores
-    all pixels in ``aoi`` by cosine similarity (dot product), masks by
-    ``similarity >= min_similarity`` (and ``stability_mask == 1`` if provided),
-    and samples up to ``samples_per_class`` new candidate points per class.
-
-    Parameters
-    ----------
-    seed_samples : ee.FeatureCollection
-        Existing labelled points/polygons containing ``class_property``.
-    aoi : ee.Geometry
-        Study-area geometry to search within.
-    year : int
-        Annual embedding epoch (e.g. ``2024``).
-    class_property : str, default 'class_id'
-        Property holding integer class IDs.
-    class_ids : Sequence[int], optional
-        Explicit class IDs to augment. When ``None``, queried from
-        ``seed_samples``.
-    min_similarity : float, default 0.85
-        Minimum cosine similarity in ``[-1, 1]`` for a pixel to be eligible.
-    samples_per_class : int, default 100
-        Maximum number of candidate points sampled per class.
-    scale : int, default 10
-        Sampling resolution in metres (native Google Embedding resolution is 10 m).
-    stability_mask : ee.Image, optional
-        Optional binary mask (e.g. from :func:`ccdc_segment.ccdc.stable_in_period`)
-        restricting candidates to undisturbed pixels.
-    collection_id : str, default 'GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL'
-        Earth Engine ImageCollection asset ID for annual satellite embeddings.
-    embedding_bands : Sequence[str], default ('A00', ..., 'A63')
-        Embedding band names.
-    seed : int, default 42
-        Random seed for ``ee.Image.sample``.
-    tile_scale : int, default 4
-        GEE ``tileScale`` passed to ``reduceRegion`` and ``sample``.
-    """
+    """Augment training samples via cosine similarity on Google Satellite Embeddings."""
     if not (-1.0 <= min_similarity <= 1.0):
         raise ValueError(f"min_similarity must lie in [-1.0, 1.0], got {min_similarity!r}.")
     if samples_per_class < 1:

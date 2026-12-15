@@ -16,7 +16,7 @@ A Google Earth Engine (GEE) **JavaScript** and **Python** library for multitempo
 ## Repository Structure
 
 ```text
-src/                              GEE Code Editor JavaScript library (kept standalone for GEE sync)
+javascript/                       GEE Code Editor JavaScript library (kept standalone for GEE sync)
   config.js                       Project AOI, CRS, scales, class schema, and exports
   features.js                     Optical, SAR, texture, and terrain feature helpers
   inputs/
@@ -49,7 +49,7 @@ LICENSE
 
 - A Google Earth Engine account
 - Access to the required public GEE datasets
-- **JavaScript (`src/`)**: Earth Engine Code Editor (or GEE JS module loader) and `users/dmlmont/spectral:spectral` for `src/features.js`
+- **JavaScript (`javascript/`)**: Earth Engine Code Editor (or GEE JS module loader) and `users/dmlmont/spectral:spectral` for `javascript/features.js`
 - **Python (`python/`)**: Python 3.10+, `earthengine-api`, and [`luma_ge` (`luma-stack`)](https://github.com/epistem-io/luma-stack) (installed automatically via `pyproject.toml`; optional `PyYAML` for YAML configs)
 
 ## Installation
@@ -68,11 +68,11 @@ pip install -e "./python[yaml]"
 pip install -e "./python[dev]"
 ```
 
-### Earth Engine JavaScript (`src/`)
+### Earth Engine JavaScript (`javascript/`)
 
-The `src/` directory is intended to be added to an Earth Engine user's module repository and loaded with `require()`.
+The [`javascript/README.md`](javascript/README.md) documents the JavaScript modules, data conventions, and example workflows. The `javascript/` directory is intended to be added to an Earth Engine user's module repository and loaded with `require()`.
 
-For example, publish the `src` directory so that it appears as the `Luma` module, then use:
+For example, publish the `javascript` directory so that it appears as the `Luma` module, then use:
 
 ```javascript
 var cfg = require('users/your-user/Luma:config');
@@ -106,7 +106,7 @@ stable_2020_2025 = model.stable_in_period(2020.0, 2025.99)
 
 See [Python API Guide](docs/PYTHON_API_GUIDE.md) and [`python/examples/`](python/examples/) for tiled batch exports, legacy asset presets (`CCDCProfile.landsat_legacy()`, `CCDCProfile.google_global()`), and external JSON/YAML configuration.
 
-### JavaScript API (`src/`): Sentinel-2 synthetic dry-season image
+### JavaScript API (`javascript/`): Sentinel-2 synthetic dry-season image
 
 ```javascript
 var cfg = require('users/your-user/Luma:config');
@@ -234,7 +234,7 @@ Available feature helpers include SAR speckle filtering, Sentinel-1 seasonal bac
 
 ## Configuration
 
-[`src/config.js`](src/config.js) is the central configuration module. Before using the repository, review and customize:
+[`javascript/config.js`](javascript/config.js) is the central configuration module. Before using the repository, review and customize:
 
 - `DEFAULT_AOI_ASSET`
 - `DEFAULT_CRS`
@@ -270,11 +270,11 @@ For the complete model formulation and methodological safeguards, see [CCDC Temp
 
 Contributions should preserve the stage-based architecture and maintain JS/Python parity:
 
-1. Keep `src/` strictly GEE-compatible JavaScript (do not mix Python build artifacts or tooling into `src/`).
-2. Keep sensor-specific ingestion and QA logic in `src/inputs/` (JS) and `python/src/ccdc_segment/inputs/` (Python).
-3. Keep sensor-independent CCDC mathematics in `src/ccdc/core.js` (JS) and `python/src/ccdc_segment/ccdc/` (Python).
+1. Keep `javascript/` strictly GEE-compatible JavaScript (do not mix Python build artifacts or tooling into it).
+2. Keep sensor-specific ingestion and QA logic in `javascript/inputs/` (JS) and `python/src/ccdc_segment/inputs/` (Python).
+3. Keep sensor-independent CCDC mathematics in `javascript/ccdc/core.js` (JS) and `python/src/ccdc_segment/ccdc/` (Python).
 4. Preserve the common six-band optical schema (lowercase `['blue', ..., 'swir2']` in GEE JS; uppercase `['BLUE', ..., 'SWIR2']` in Python matching `luma_ge`).
-5. Keep study-area asset IDs, CRS, credentials, and seasonal dates out of Python library code—use external `ProjectConfig` JSON/YAML files (and `src/config.js` in JS).
+5. Keep study-area asset IDs, CRS, credentials, and seasonal dates out of Python library code—use external `ProjectConfig` JSON/YAML files (and `javascript/config.js` in JS).
 6. Run offline verification before opening a pull request on Python code:
    ```bash
    pytest python

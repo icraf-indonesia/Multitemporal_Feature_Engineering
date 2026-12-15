@@ -42,10 +42,10 @@ class ReflectanceBounds:
                 f"ReflectanceBounds.min ({self.min}) must be strictly less than max ({self.max})."
             )
 
-
+#CCDC parameters definition
 @dataclass(frozen=True)
 class CCDCParams:
-    """Hyperparameters for ``ee.Algorithms.TemporalSegmentation.Ccdc``.
+    """Parameters for ``ee.Algorithms.TemporalSegmentation.Ccdc``.
 
     Notes
     -----
@@ -57,7 +57,7 @@ class CCDCParams:
     ``[0, 10000]``. Feeding ``[0, 1]`` reflectance with ``lambda_=20.0`` will
     over-penalize harmonic terms unless ``lambda_`` is rescaled accordingly.
     """
-
+    #define breakpoint bands, as main indicator of change
     breakpoint_bands: tuple[str, ...] = ("GREEN", "RED", "NIR", "SWIR1", "SWIR2")
     tmask_bands: tuple[str, ...] | None = None
     date_format: int = 1
@@ -106,7 +106,8 @@ class CCDCParams:
             raise ValueError(
                 f"CCDCParams.max_iterations must be >= 1, got {self.max_iterations!r}."
             )
-
+    #choose breakpoint bands for landsat
+    #more  band is choosen since landsat have less acquisition in a single month
     @classmethod
     def landsat(cls, **overrides: Any) -> CCDCParams:
         """Preset calibrated for harmonized Landsat 4/5/7/8/9 time series.
@@ -120,6 +121,7 @@ class CCDCParams:
         )
         return replace(base, **overrides) if overrides else base
 
+    #sentinel-2 breakpoint band focus on more several bands containing more information
     @classmethod
     def sentinel2(cls, **overrides: Any) -> CCDCParams:
         """Preset calibrated for Sentinel-2 L2A (Cloud Score+ masked) time series.

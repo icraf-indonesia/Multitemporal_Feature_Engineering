@@ -21,13 +21,11 @@ Designed around a CSV-first, human-in-the-loop workflow compatible with ``luma_g
 """
 
 from __future__ import annotations
-
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
-
 import ee
 import numpy as np
 import pandas as pd
@@ -39,7 +37,7 @@ GOOGLE_EMBEDDING_COLLECTION: str = "GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL"
 GOOGLE_EMBEDDING_BANDS: tuple[str, ...] = tuple(f"A{i:02d}" for i in range(64))
 
 OutlierMethod = Literal["isolation_forest", "som"]
-
+#column to ignore
 _NON_FEATURE_COLUMNS: frozenset[str] = frozenset(
     {
         "geometry",
@@ -61,18 +59,13 @@ _NON_FEATURE_COLUMNS: frozenset[str] = frozenset(
     }
 )
 
+#spatial coordinate column for generating geosjon output
 _COORD_COLUMN_PAIRS: tuple[tuple[str, str], ...] = (
     ("lon", "lat"),
     ("longitude", "latitude"),
     ("x", "y"),
 )
-
-
-# ---------------------------------------------------------------------------
-# Outlier detection seam & adapters (local, NumPy / scikit-learn)
-# ---------------------------------------------------------------------------
-
-
+#Outlier detection seam & adapters (local, NumPy / scikit-learn)
 class OutlierDetector(Protocol):
     """Seam for local tabular outlier-detection adapters."""
 
@@ -89,13 +82,13 @@ class OutlierDetector(Protocol):
         """
         ...
 
-
+#core methods for isolation forest
 @dataclass(frozen=True)
-class IsolationForestDetector:
-    """Outlier-detection adapter backed by ``sklearn.ensemble.IsolationForest``."""
+class Isolation_forest:
+    """Outlier-detection via Isolation Forest"""
 
     contamination: float = 0.1
-    n_estimators: int = 200
+    n_estimators: int = 300
     random_state: int = 42
 
     def __post_init__(self) -> None:
@@ -122,7 +115,7 @@ class IsolationForestDetector:
 
 
 @dataclass(frozen=True)
-class SOMOutlierDetector:
+class SOM_outlier_detection:
     """Pure-NumPy Kohonen Self-Organizing Map (SOM) outlier-detection adapter.
 
     Trains a 2D lattice of prototype neurons on z-scored features and flags the
@@ -149,7 +142,7 @@ class SOMOutlierDetector:
             raise ValueError(
                 f"contamination must lie in (0.0, 0.5], got {self.contamination!r}."
             )
-
+    #core SOM
     def fit_predict(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         arr = np.asarray(x, dtype=np.float64)
         if arr.ndim != 2 or arr.shape[0] == 0:
@@ -193,13 +186,7 @@ class SOMOutlierDetector:
         threshold = float(np.quantile(q_errors, 1.0 - self.contamination))
         inlier_mask = q_errors <= threshold
         return inlier_mask, q_errors
-
-
-# Aliases preserving user-preferred names
-Isolation_forest = IsolationForestDetector
-SOM_outlier_detection = SOMOutlierDetector
-
-
+#orchestrator for outlier detection
 def make_outlier_detector(
     method: OutlierMethod = "isolation_forest",
     *,
@@ -210,13 +197,13 @@ def make_outlier_detector(
     """Instantiate an :class:`OutlierDetector` adapter by name."""
     normalized = method.strip().lower()
     if normalized == "isolation_forest":
-        return IsolationForestDetector(
+        return Isolation_forest(
             contamination=contamination,
             random_state=random_state,
             **kwargs,
         )
     if normalized == "som":
-        return SOMOutlierDetector(
+        return SOM_outlier_detection(
             contamination=contamination,
             random_state=random_state,
             **kwargs,
@@ -226,12 +213,10 @@ def make_outlier_detector(
         "expected 'isolation_forest' or 'som'."
     )
 
-
-# ---------------------------------------------------------------------------
-# Local CSV / DataFrame outlier detection & flagging (non-destructive)
-# ---------------------------------------------------------------------------
-
-
+#Anomaly / Outlier detection is conducted based on extracted samples so that various algorithms is supported
+#Anomaly detection algorithm are: 
+# - Isolation Forest (https://doi.org/10.1109/TGRS.2021.3104998)
+# - Kohonen Self Organizing Maps (SOM) (https://doi.org/10.1016/j.isprsjprs.2021.04.014)
 @dataclass(frozen=True)
 class OutlierFilterResult:
     """Non-destructive flagging outputs of :func:`filter_outliers`.
@@ -316,7 +301,7 @@ def _sanitize_json_value(value: Any) -> Any:
         pass
     return value
 
-
+#writting output spatial data
 def _write_flagged_geojson(
     df: pd.DataFrame,
     output_path: str | Path,
@@ -358,9 +343,9 @@ def _write_flagged_geojson(
 def _detector_label(detector: OutlierDetector | str) -> str:
     if isinstance(detector, str):
         return detector.strip().lower()
-    if isinstance(detector, IsolationForestDetector):
+    if isinstance(detector, Isolation_forest):
         return "isolation_forest"
-    if isinstance(detector, SOMOutlierDetector):
+    if isinstance(detector, SOM_outlier_detection):
         return "som"
     return type(detector).__name__
 
@@ -541,13 +526,7 @@ def filter_outliers(
         feature_columns=tuple(feat_cols),
         point_id_column=point_id_column,
     )
-
-
-# ---------------------------------------------------------------------------
-# Local t-SNE visual inspection for flagged outliers
-# ---------------------------------------------------------------------------
-
-
+#t-Stochastic Neighbour Embedding (t-SNE visual) inspection for flagged outliers
 def compute_outlier_tsne(
     data: pd.DataFrame | OutlierFilterResult,
     *,
@@ -630,7 +609,7 @@ def compute_outlier_tsne(
         out[f"TSNE_{idx + 1}"] = coords[:, idx]
     return out
 
-
+#function to generate the plot
 def plot_outlier_tsne(
     data: pd.DataFrame | OutlierFilterResult,
     *,
@@ -708,12 +687,7 @@ def plot_outlier_tsne(
     fig.update_traces(marker={"size": marker_size})
     return fig
 
-
-# ---------------------------------------------------------------------------
-# CSV extraction & GEE FeatureCollection bridge
-# ---------------------------------------------------------------------------
-
-
+# CSV extraction 
 def extract_samples_to_csv(
     image: ee.Image,
     training_data: ee.FeatureCollection,
@@ -744,7 +718,7 @@ def extract_samples_to_csv(
     df.to_csv(out_path, index=False)
     return df
 
-
+#conversion from python dataframe to ee feature collection
 def dataframe_to_feature_collection(
     df: pd.DataFrame,
     *,
@@ -770,12 +744,7 @@ def dataframe_to_feature_collection(
 
     return ee.FeatureCollection(features)
 
-
-# ---------------------------------------------------------------------------
-# Google Satellite Embedding similarity search (GEE)
-# ---------------------------------------------------------------------------
-
-
+#Google Satellite Embedding similarity search (GEE)
 @dataclass(frozen=True)
 class SimilaritySearchResult:
     """Outputs of :func:`search_similar_samples`."""
@@ -790,7 +759,7 @@ def _unit_normalize_image(image: ee.Image) -> ee.Image:
     norm = image.multiply(image).reduce(ee.Reducer.sum()).sqrt().max(1e-12)
     return image.divide(norm)
 
-
+#core function to perform similarity search
 def search_similar_samples(
     seed_samples: ee.FeatureCollection,
     aoi: ee.Geometry,
@@ -829,7 +798,7 @@ def search_similar_samples(
 
     if class_ids is None:
         raw_ids = seed_samples.aggregate_array(class_property).distinct().sort().getInfo()
-        resolved_ids = [int(c) for c in raw_ids]
+        resolved_ids = [int(c) for c in (raw_ids or [])]
     else:
         resolved_ids = [int(c) for c in class_ids]
 

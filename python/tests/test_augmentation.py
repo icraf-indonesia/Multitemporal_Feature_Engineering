@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -15,17 +16,19 @@ from ccdc_segment.augmentation import (
     OutlierFilterResult,
     SimilaritySearchResult,
     SOMOutlierDetector,
+    compute_outlier_tsne,
     dataframe_to_feature_collection,
     extract_samples_to_csv,
     filter_outliers,
     make_outlier_detector,
+    plot_outlier_tsne,
     search_similar_samples,
 )
 from conftest import FakeEE
 
 
 def _synthetic_clustered_df(seed: int = 0) -> tuple[pd.DataFrame, list[int]]:
-    """Build a 2-class feature table with 2 extreme outliers injected per class."""
+    """Build a 2-class feature table (without point_id) with 2 outliers per class."""
     rng = np.random.default_rng(seed)
     rows: list[dict[str, Any]] = []
     outlier_indices: list[int] = []
@@ -43,7 +46,6 @@ def _synthetic_clustered_df(seed: int = 0) -> tuple[pd.DataFrame, list[int]]:
                     "lat": -8.6,
                 }
             )
-        # Inject 2 obvious outliers far from the cluster
         for shift in (np.array([5.0, -4.0, 6.0]), np.array([-5.0, 5.0, -4.0])):
             outlier_indices.append(len(rows))
             p = center + shift
@@ -61,7 +63,7 @@ def _synthetic_clustered_df(seed: int = 0) -> tuple[pd.DataFrame, list[int]]:
     return pd.DataFrame(rows), outlier_indices
 
 
-def test_isolation_forest_rejects_injected_outliers() -> None:
+def test_isolation_forest_flags_without_dropping_and_assigns_point_id() -> None:
     df, outlier_idx = _synthetic_clustered_df()
     res = filter_outliers(
         df,
@@ -72,16 +74,24 @@ def test_isolation_forest_rejects_injected_outliers() -> None:
     )
     assert isinstance(res, OutlierFilterResult)
     assert res.feature_columns == ("BLUE", "NIR", "SWIR1")
-    # Preserves original columns (including metadata like lon/lat) for downstream RFECV
-    assert list(res.cleaned.columns) == list(df.columns)
+    # Strictly non-destructive: every input row is preserved
+    assert len(res.flagged) == len(df)
+    assert "point_id" in res.flagged.columns
+    assert list(res.flagged["point_id"]) == list(range(1, len(df) + 1))
+    assert set(["is_outlier", "anomaly_score", "outlier_method"]).issubset(res.flagged.columns)
+    assert (res.flagged["outlier_method"] == "isolation_forest").all()
+
     for idx in outlier_idx:
-        assert not bool(res.inlier_mask.loc[idx]), f"Expected outlier row {idx} to be flagged"
+        assert bool(res.flagged.loc[idx, "is_outlier"]), f"Expected outlier row {idx} to be flagged"
+    assert len(res.outliers) == int(res.flagged["is_outlier"].sum())
     assert set(res.summary["class_id"]) == {1, 2}
-    assert res.summary["removed"].sum() == len(res.removed)
+    assert res.summary["flagged"].sum() == len(res.outliers)
 
 
-def test_som_detector_rejects_injected_outliers() -> None:
+def test_som_detector_flags_injected_outliers() -> None:
     df, outlier_idx = _synthetic_clustered_df()
+    df["point_id"] = [f"PT_{i:03d}" for i in range(len(df))]
+
     res = filter_outliers(
         df,
         class_column="class_id",
@@ -91,15 +101,15 @@ def test_som_detector_rejects_injected_outliers() -> None:
         num_iterations=150,
         random_state=42,
     )
-    assert res.feature_columns == ("BLUE", "NIR", "SWIR1")
+    # Existing point_id is preserved untouched
+    assert list(res.flagged["point_id"]) == list(df["point_id"])
+    assert (res.flagged["outlier_method"] == "som").all()
     for idx in outlier_idx:
-        assert not bool(res.inlier_mask.loc[idx]), f"Expected SOM to flag outlier row {idx}"
-    assert len(res.cleaned) + len(res.removed) == len(df)
+        assert bool(res.flagged.loc[idx, "is_outlier"]), f"Expected SOM to flag outlier row {idx}"
 
 
-def test_filter_outliers_csv_roundtrip_and_small_class_skip(tmp_path: Path) -> None:
+def test_filter_outliers_writes_csv_and_geojson_and_skips_small_classes(tmp_path: Path) -> None:
     df, _ = _synthetic_clustered_df()
-    # Add a small class with 3 rows (< min_class_samples=10)
     small = pd.DataFrame(
         {
             "class_id": [99, 99, 99],
@@ -110,9 +120,11 @@ def test_filter_outliers_csv_roundtrip_and_small_class_skip(tmp_path: Path) -> N
             "lat": [-8.6, -8.6, -8.6],
         }
     )
+    full_df = pd.concat([df, small], ignore_index=True)
     in_csv = tmp_path / "samples.csv"
-    out_csv = tmp_path / "samples_cleaned.csv"
-    pd.concat([df, small], ignore_index=True).to_csv(in_csv, index=False)
+    out_csv = tmp_path / "samples_flagged.csv"
+    out_geojson = tmp_path / "samples_flagged.geojson"
+    full_df.to_csv(in_csv, index=False)
 
     res = filter_outliers(
         in_csv,
@@ -120,12 +132,27 @@ def test_filter_outliers_csv_roundtrip_and_small_class_skip(tmp_path: Path) -> N
         detector=IsolationForestDetector(contamination=0.1, random_state=0),
         min_class_samples=10,
         output_csv=out_csv,
+        output_geojson=out_geojson,
     )
+
     assert out_csv.exists()
     reloaded = pd.read_csv(out_csv)
-    assert len(reloaded) == len(res.cleaned)
-    # Small class 99 was kept intact
-    assert int((reloaded["class_id"] == 99).sum()) == 3
+    # Full table written (human decides removals)
+    assert len(reloaded) == len(full_df)
+    assert "point_id" in reloaded.columns
+    assert "is_outlier" in reloaded.columns
+    # Small class 99 was not flagged
+    assert not reloaded.loc[reloaded["class_id"] == 99, "is_outlier"].any()
+
+    assert out_geojson.exists()
+    gj = json.loads(out_geojson.read_text(encoding="utf-8"))
+    assert gj["type"] == "FeatureCollection"
+    assert len(gj["features"]) == len(res.flagged)
+    first = gj["features"][0]
+    assert first["geometry"] == {"type": "Point", "coordinates": [125.5, -8.6]}
+    assert "point_id" in first["properties"]
+    assert "is_outlier" in first["properties"]
+    assert "anomaly_score" in first["properties"]
 
 
 def test_filter_outliers_handles_nans_and_custom_detector() -> None:
@@ -137,8 +164,27 @@ def test_filter_outliers_handles_nans_and_custom_detector() -> None:
             return np.ones(x.shape[0], dtype=bool), np.zeros(x.shape[0], dtype=float)
 
     res = filter_outliers(df, detector=_KeepAll(), per_class=False)
-    assert not bool(res.inlier_mask.loc[0])
-    assert len(res.removed) == 1
+    assert bool(res.flagged.loc[0, "is_outlier"])
+    assert len(res.outliers) == 1
+    assert len(res.flagged) == len(df)
+
+
+def test_tsne_computation_and_plotly_figure() -> None:
+    df, _ = _synthetic_clustered_df()
+    res = filter_outliers(df, detector="isolation_forest", contamination=0.1, random_state=42)
+
+    coords_2d = compute_outlier_tsne(res, n_components=2, max_samples=20, random_state=42)
+    assert len(coords_2d) == 20
+    assert {"point_id", "class_id", "is_outlier", "anomaly_score", "TSNE_1", "TSNE_2"}.issubset(
+        coords_2d.columns
+    )
+    # All flagged outliers are preserved when subsampling
+    flagged_ids = set(res.outliers["point_id"])
+    assert flagged_ids.issubset(set(coords_2d["point_id"]))
+
+    fig = plot_outlier_tsne(res, n_components=2, max_samples=25, random_state=42)
+    assert len(fig.data) >= 2
+    assert "Outlier Inspection" in fig.layout.title.text
 
 
 def test_make_outlier_detector_and_validation() -> None:
@@ -170,7 +216,9 @@ def test_extract_samples_to_csv_delegates_to_luma_ge(
         ) -> None:
             captured["init"] = (training_data, image, class_property, region, class_name_property)
 
-        def extract_spectral_values(self, scale: int = 30, max_pixels_per_class: int = 7000) -> pd.DataFrame:
+        def extract_spectral_values(
+            self, scale: int = 30, max_pixels_per_class: int = 7000
+        ) -> pd.DataFrame:
             captured["extract"] = (scale, max_pixels_per_class)
             return pd.DataFrame({"class_id": [1, 2], "BLUE": [0.1, 0.2], "NIR": [0.6, 0.3]})
 
@@ -191,7 +239,9 @@ def test_extract_samples_to_csv_delegates_to_luma_ge(
 
 
 def test_dataframe_to_feature_collection(fake_ee: FakeEE) -> None:
-    df = pd.DataFrame({"class_id": [1, 2], "BLUE": [0.1, 0.2], "lon": [125.5, 125.6], "lat": [-8.6, -8.5]})
+    df = pd.DataFrame(
+        {"class_id": [1, 2], "BLUE": [0.1, 0.2], "lon": [125.5, 125.6], "lat": [-8.6, -8.5]}
+    )
     fc = dataframe_to_feature_collection(df, lon_column="lon", lat_column="lat")
     assert fc.kind == "FeatureCollection"
     point_calls = [c for c in fake_ee.calls if c[0] == "ee.Geometry.Point"]
@@ -231,7 +281,10 @@ def test_search_similar_samples_builds_embedding_similarity_graph(fake_ee: FakeE
 
     sample_calls = [kwargs for name, _, kwargs in fake_ee.calls if name == "sample"]
     assert len(sample_calls) == 2
-    assert all(k["numPixels"] == 50 and k["scale"] == 10 and k["geometries"] is True for k in sample_calls)
+    assert all(
+        k["numPixels"] == 50 and k["scale"] == 10 and k["geometries"] is True
+        for k in sample_calls
+    )
 
     gte_calls = [args[0] for name, args, _ in fake_ee.calls if name == "gte"]
     assert 0.88 in gte_calls

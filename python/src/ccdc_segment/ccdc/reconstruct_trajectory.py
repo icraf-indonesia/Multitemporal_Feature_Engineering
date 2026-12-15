@@ -1,11 +1,11 @@
-"""Stage 3 sensor-agnostic CCDC reconstruction, Mode B trajectory features, and stability masks.
+"""CCDC synthetic imagery reconstruction, trajectory features, and stability masks.
 
 Implements both temporal feature paradigms documented in
 ``docs/CCDC_TEMPORAL_SEGMENTATION.md``:
-- **Mode A (Synthetic Snapshot & Harmonics)**: Nearest-segment lookup, trend
+- **Synthetic Snapshot & Harmonics**: Nearest-segment lookup, trend
   clamping to ``[tStart, tEnd]``, plausibility masking, conditional 3x3 hole
   repair, and multi-order harmonic amplitude/phase extraction.
-- **Mode B (Trajectory Segment Features)**: Segment-invariant de-seasonalized
+- **Trajectory Segment Features**: Segment-invariant de-seasonalized
   bounds/rates, spectral index trajectories, multi-order harmonic phenology,
   pre/post-segment contextual topology, and optional CSNR.
 - **Stability & Breakpoint Masks**: Multi-epoch ``stable_in_period`` and
@@ -39,11 +39,7 @@ _MIN_REL_DENOM: float = 0.01
 _MIN_RMSE_DENOM: float = 1e-4
 
 
-# ---------------------------------------------------------------------------
-# Mode A: Nearest-segment lookup, synthetic reconstruction & harmonics
-# ---------------------------------------------------------------------------
-
-
+# A: Nearest-segment lookup, synthetic reconstruction & harmonics
 def nearest_segment(
     ccdc: ee.Image,
     target_date: float | ee.Number,
@@ -77,13 +73,10 @@ def nearest_segment(
 
     return SegmentMatch(idx=idx, gap=gap, t_start=t_start, t_end=t_end)
 
-
-def fill_isolated(
-    image: ee.Image,
-    min_neighbors: int = 5,
+#FUNCTION to filled isolated pixels due to missing data
+def fill_isolated(image: ee.Image, min_neighbors: int = 5,
 ) -> ee.Image:
     """Repair isolated masked pixels via a conditional 3x3 focal median.
-
     A masked pixel is filled only when at least ``min_neighbors`` of its 8
     immediate neighbors are valid, preventing hallucination across larger
     contiguous gaps.
@@ -114,10 +107,8 @@ def fill_isolated(
     median_img = image.focalMedian(1, "square", "pixels")
     return image.unmask(median_img.updateMask(valid_neighbors.gte(min_neighbors)))
 
-
-def get_synthetic_stack(
-    ccdc: ee.Image,
-    target_date: float | ee.Number,
+#create synthetic / reconstruction of imagery
+def get_synthetic_stack(ccdc: ee.Image, target_date: float | ee.Number,
     *,
     profile: CCDCProfile | None = None,
     bands: Sequence[str] | None = None,
@@ -130,7 +121,6 @@ def get_synthetic_stack(
     Evaluates the 8-parameter harmonic model with trend clamping:
     linear slope ``c1`` is evaluated at ``tc = clamp(t, tStart, tEnd)`` while
     the 1st, 2nd, and 3rd seasonal harmonics are evaluated at exact ``t``.
-    Spectral indices are intentionally excluded to preserve stage separation.
 
     Parameters
     ----------
@@ -219,10 +209,8 @@ def get_synthetic_stack(
         return masked_stack.addBands([seg.gap, synth_valid])
     return masked_stack
 
-
-def get_harmonics(
-    ccdc: ee.Image,
-    target_date: float | ee.Number,
+#function to create harmonics band from ccdc bands
+def get_harmonics(ccdc: ee.Image, target_date: float | ee.Number,
     *,
     profile: CCDCProfile | None = None,
     bands: Sequence[str] = ("NIR", "RED", "SWIR1"),
@@ -321,7 +309,7 @@ def get_harmonics(
 
     return ee.Image.cat(harmonic_images).updateMask(seg.gap.lte(prof.tol_years))
 
-
+#multiple target years
 def get_multi_year_stacks(
     ccdc: ee.Image,
     years: Sequence[int],
@@ -364,12 +352,7 @@ def get_multi_year_stacks(
         for yr in years
     }
 
-
-# ---------------------------------------------------------------------------
-# Mode B: Segment-invariant trajectory features
-# ---------------------------------------------------------------------------
-
-
+#B: Segment-invariant trajectory features
 def _validate_indices(
     indices: Sequence[str],
     available_bands: Sequence[str],
@@ -392,7 +375,7 @@ def _validate_indices(
             )
     return normalized
 
-
+#index with trajectoruy bands
 def _compute_trajectory_index(optical_stack: ee.Image, index_name: str) -> ee.Image:
     """Compute a bounded spectral index on a de-seasonalized 0..1 optical stack."""
     safe = optical_stack.clamp(0.0, 1.0)
@@ -413,7 +396,7 @@ def _compute_trajectory_index(optical_stack: ee.Image, index_name: str) -> ee.Im
         return nir.subtract(red).multiply(2.5).divide(safe_denom).clamp(-1.0, 1.5)
     raise ValueError(f"Unsupported trajectory index {index_name!r}.")
 
-
+#de-seasonalized linear trend
 def _evaluate_segment_trend(
     ccdc: ee.Image,
     seg_idx: ee.Image,
@@ -467,7 +450,8 @@ def _evaluate_segment_trend(
         "rate_by_band": rate_by_band,
     }
 
-
+#compute trajectory feature stacks
+#single year trajectory
 def get_trajectory_features(
     ccdc: ee.Image,
     target_date: float | ee.Number,
@@ -482,7 +466,7 @@ def get_trajectory_features(
     context_indices: Sequence[str] = ("NBR", "NDVI"),
     include_csnr: bool = False,
 ) -> ee.Image:
-    """Extract Mode B segment-invariant CCDC trajectory features at ``target_date``.
+    """Extract segment-invariant CCDC trajectory features at ``target_date``.
 
     Parameters
     ----------
@@ -707,7 +691,7 @@ def get_trajectory_features(
 
     return ee.Image.cat(out_layers).toFloat().updateMask(seg.gap.lte(prof.tol_years))
 
-
+#multiyear trajectory
 def get_multi_year_trajectories(
     ccdc: ee.Image,
     years: Sequence[int],
@@ -755,15 +739,8 @@ def get_multi_year_trajectories(
     }
 
 
-# ---------------------------------------------------------------------------
-# Stability & breakpoint synchronization masks
-# ---------------------------------------------------------------------------
-
-
-def stable_in_period(
-    ccdc: ee.Image,
-    start_year: float,
-    end_year: float,
+# Stability Mask for trainning data filtering
+def stable_in_period(ccdc: ee.Image, start_year: float, end_year: float,
     *,
     profile: CCDCProfile | None = None,
     apply_slope_filter: bool = True,
@@ -771,7 +748,7 @@ def stable_in_period(
     max_drift: float = 0.12,
     midpoint_offset: float = 0.50,
 ) -> ee.Image:
-    """Compute a binary stability mask for transferring samples across epochs.
+    """Compute a binary stability mask for transferring samples across mapping period.
 
     A pixel is marked stable (``1``) over ``[start_year, end_year]`` iff:
     1. **Zero confirmed breakpoints**: No segment break with ``changeProb == 1``
@@ -865,10 +842,7 @@ def stable_in_period(
     return is_stable.unmask(0).toByte()
 
 
-def extract_break_mask(
-    ccdc: ee.Image,
-    start_year: float,
-    end_year: float,
+def extract_break_mask(ccdc: ee.Image, start_year: float, end_year: float,
     *,
     profile: CCDCProfile | None = None,
     apply_slope_filter: bool = False,

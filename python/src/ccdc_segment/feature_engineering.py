@@ -1,24 +1,20 @@
-"""Seasonal feature stack building from CCDC bands plus ``luma_ge`` SAR predictors.
+"""Seasonal feature stack building from CCDC bands and feature engineering
 
 For every mapping epoch this module builds one predictor stack from:
 
-- **CCDC bands** (via :class:`~ccdc_segment.ccdc.CCDCModel`), in one of two modes:
+- **CCDC bands** (via :class:`~ccdc_segment.ccdc.CCDCModel`), iether using one of two approach:
 
-  - ``"trajectory"`` (Mode B): segment-invariant trajectory bounds, rates,
+  - ``"trajectory"`` : segment-invariant trajectory bounds, rates,
     1st-3rd order harmonics, and pre/post-segment context.
-  - ``"snapshot"`` (Mode A): dry-season synthetic reflectance, wet-season
+  - ``"snapshot"`` : dry-season synthetic reflectance, wet-season
     reflectance, seasonal spectral indices, wet-dry deltas, and harmonics.
 
 - **SAR bands** (Sentinel-1 VV/VH and ALOS PALSAR HH/HV) retrieved per epoch
-  through ``luma_ge.multitemporal.compute_multitemporal_predictors``.
-- Optional static **terrain** bands (NASADEM elevation, slope, aspect, landform)
-  from the same ``luma_ge`` call (``include_terrain=True`` by default).
-- Optional static **distance** bands (``dist_roads``, ``dist_coast``,
-  ``dist_settlement``) from the same ``luma_ge`` call (``distance=...``).
+- Topographical Data (NASADEM elevation, slope, aspect, landform)
+- Distance Features (``dist_roads``, ``dist_coast``, ``dist_settlement``)
 
 It also derives the CCDC stability and breakpoint masks consumed by training
-sample transfer and post-classification. No terrain, SAR, or spectral-index
-logic is re-implemented here; those stay in ``luma_ge``.
+sample transfer and post-classification.
 """
 
 from __future__ import annotations
@@ -28,10 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import ee
-from luma_ge.multitemporal import (
-    compute_multitemporal_predictors,
-    compute_single_image_indices,
-)
+from luma_ge.multitemporal import compute_multitemporal_predictors, compute_single_image_indices
 
 from ccdc_segment.ccdc import TRAJECTORY_INDICES, CCDCModel
 from ccdc_segment.config import SeasonFractions
@@ -64,21 +57,21 @@ class FeatureStackBundle:
         Raw metadata returned by ``luma_ge`` (empty when no terrain/SAR was requested).
     """
 
-    segmentation_mode: SegmentationMode
+    segmentation_mode: SegmentationMode #mode input
     feature_stacks: dict[str, ee.Image]
     optical_composites: dict[str, ee.Image]
     stability_masks: dict[str, ee.Image]
     break_masks: dict[str, ee.Image]
     luma_metadata: dict[str, Any]
 
-
+#add suffix for identification
 def _suffix_bands(image: ee.Image, band_names: Sequence[str], suffix: str) -> ee.Image:
     """Rename ``band_names`` by appending ``_{suffix}``."""
     src = list(band_names)
     dst = [f"{b}_{suffix}" for b in src]
     return image.select(src, dst)
 
-
+#core function, build seasonal optical feature data
 def build_seasonal_optical_and_deltas(
     model: CCDCModel,
     year: int,
@@ -137,7 +130,7 @@ def build_seasonal_optical_and_deltas(
 
     return dry_optical, ee.Image.cat(companion_layers).toFloat()
 
-
+#stack all bands
 def build_feature_stacks(
     model: CCDCModel,
     aoi: ee.Geometry,

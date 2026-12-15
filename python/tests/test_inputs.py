@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import FakeEE
 
 from ccdc_segment.inputs import (
     LandsatOptions,
@@ -13,6 +12,7 @@ from ccdc_segment.inputs import (
     landsat,
     s2,
 )
+from conftest import FakeEE
 
 
 def test_landsat_delegates_to_luma_ge_merges_sensors_and_avoids_250_limit(fake_ee: FakeEE) -> None:

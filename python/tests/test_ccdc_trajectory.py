@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import FakeEE
 
 from ccdc_segment.ccdc import (
     CCDCModel,
@@ -12,6 +11,7 @@ from ccdc_segment.ccdc import (
     get_multi_year_trajectories,
     get_trajectory_features,
 )
+from conftest import FakeEE
 
 
 def test_get_trajectory_features_full_mode_b_bands_and_legacy_compat(fake_ee: FakeEE) -> None:

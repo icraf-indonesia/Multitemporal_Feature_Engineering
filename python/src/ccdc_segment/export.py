@@ -9,7 +9,7 @@ from typing import Literal
 
 import ee
 
-from ccdc_segment.ccdc.fit import prepare_ccdc_for_export
+from ccdc_segment.ccdc.core import prepare_ccdc_for_export
 from ccdc_segment.constants import (
     CCDC_PYRAMIDING_POLICY,
     DEFAULT_MAX_PIXELS,

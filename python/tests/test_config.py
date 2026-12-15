@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import FakeEE, FakeGeometry
 
 from ccdc_segment.config import ExportDefaults, ProjectConfig, SeasonFractions
+from conftest import FakeEE, FakeGeometry
 
 
 def test_season_fractions_date_for_and_validation() -> None:

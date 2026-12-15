@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import FakeEE, FakeFeature
 
 from ccdc_segment.export import (
     asset_exists,
@@ -12,6 +11,7 @@ from ccdc_segment.export import (
     export_to_drive,
     make_tile_grid,
 )
+from conftest import FakeEE, FakeFeature
 
 
 def test_asset_exists_checks_ee_data(fake_ee: FakeEE) -> None:

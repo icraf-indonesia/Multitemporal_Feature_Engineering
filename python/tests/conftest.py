@@ -15,27 +15,23 @@ import luma_ge.data_acquisition as luma_acq_mod
 import luma_ge.imagery_correction as luma_corr_mod
 import pytest
 
+from ccdc_segment import augmentation as augmentation_mod
 from ccdc_segment import config as config_mod
 from ccdc_segment import export as export_mod
-from ccdc_segment.ccdc import fit as fit_mod
-from ccdc_segment.ccdc import model as model_mod
-from ccdc_segment.ccdc import reconstruct as reconstruct_mod
-from ccdc_segment.ccdc import specs as specs_mod
-from ccdc_segment.ccdc import stability as stability_mod
-from ccdc_segment.ccdc import trajectory as trajectory_mod
+from ccdc_segment import feature_engineering as feature_engineering_mod
+from ccdc_segment.ccdc import core as ccdc_core_mod
+from ccdc_segment.ccdc import reconstruct_trajectory as reconstruct_trajectory_mod
 from ccdc_segment.inputs import composite as composite_mod
 from ccdc_segment.inputs import landsat as landsat_mod
 from ccdc_segment.inputs import s2 as s2_mod
 
 _EE_MODULES = (
+    augmentation_mod,
     config_mod,
     export_mod,
-    fit_mod,
-    model_mod,
-    reconstruct_mod,
-    specs_mod,
-    stability_mod,
-    trajectory_mod,
+    feature_engineering_mod,
+    ccdc_core_mod,
+    reconstruct_trajectory_mod,
     composite_mod,
     landsat_mod,
     s2_mod,
@@ -321,6 +317,11 @@ class FakeEE:
                 super().__init__("ee.Geometry", args, kwargs, log=outer.calls)
 
             @staticmethod
+            def Point(coords: Any, **kwargs: Any) -> FakeGeometry:
+                outer.calls.append(("ee.Geometry.Point", (coords,), kwargs))
+                return FakeGeometry("ee.Geometry.Point", (coords,), kwargs, log=outer.calls)
+
+            @staticmethod
             def Rectangle(coords: Any, **kwargs: Any) -> FakeGeometry:
                 outer.calls.append(("ee.Geometry.Rectangle", (coords,), kwargs))
                 bbox = (coords[0], coords[1], coords[2], coords[3])
@@ -407,6 +408,11 @@ class FakeEE:
             def sum() -> FakeNode:
                 outer.calls.append(("ee.Reducer.sum", (), {}))
                 return FakeNode("ee.Reducer.sum", log=outer.calls)
+
+            @staticmethod
+            def mean() -> FakeNode:
+                outer.calls.append(("ee.Reducer.mean", (), {}))
+                return FakeNode("ee.Reducer.mean", log=outer.calls)
 
             @staticmethod
             def firstNonNull() -> FakeNode:

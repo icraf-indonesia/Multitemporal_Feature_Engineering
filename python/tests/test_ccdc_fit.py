@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import FakeEE
 
 from ccdc_segment.ccdc import (
     CCDCParams,
@@ -13,6 +12,7 @@ from ccdc_segment.ccdc import (
     prepare_ccdc_for_export,
     run_ccdc,
 )
+from conftest import FakeEE
 
 
 def test_ccdc_params_presets_and_zero_lambda(fake_ee: FakeEE) -> None:

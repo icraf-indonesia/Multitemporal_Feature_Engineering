@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import FakeEE
 
 from ccdc_segment.ccdc import (
     CCDCModel,
@@ -15,6 +14,7 @@ from ccdc_segment.ccdc import (
     get_synthetic_stack,
     nearest_segment,
 )
+from conftest import FakeEE
 
 
 def test_nearest_segment_returns_segment_match(fake_ee: FakeEE) -> None:

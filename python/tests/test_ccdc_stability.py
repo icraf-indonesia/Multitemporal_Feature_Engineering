@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from conftest import FakeEE
 
 from ccdc_segment.ccdc import CCDCModel, CCDCProfile, stable_in_period
+from conftest import FakeEE
 
 
 def test_stable_in_period_checks_breakpoints_symmetric_midpoints_and_drift(fake_ee: FakeEE) -> None:

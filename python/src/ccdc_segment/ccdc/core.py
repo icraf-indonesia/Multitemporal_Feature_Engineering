@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import ee
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+
+    from ccdc_segment.ccdc.diagnostics import PixelTrajectory
 
 from ccdc_segment.constants import (
     CCDC_CORE_EXPORT_BANDS,
@@ -651,4 +658,121 @@ class CCDCModel:
             include_rmse=include_rmse,
             include_magnitude=include_magnitude,
             include_num_obs=include_num_obs,
+        )
+
+    def sample_trajectory(
+        self,
+        obs_collection: ee.ImageCollection,
+        lon: float,
+        lat: float,
+        *,
+        band: str = "NIR",
+        scale: float = 20,
+        obs_scale: float = 10000.0,
+        fit_collection: ee.ImageCollection | None = None,
+    ) -> PixelTrajectory:
+        """Sample CCDC segments and real observations at one pixel (data only)."""
+        from ccdc_segment.ccdc.diagnostics import sample_pixel_trajectory
+
+        return sample_pixel_trajectory(
+            self,
+            obs_collection,
+            lon,
+            lat,
+            band=band,
+            scale=scale,
+            obs_scale=obs_scale,
+            fit_collection=fit_collection,
+        )
+
+    def plot_trajectory(
+        self,
+        obs_collection: ee.ImageCollection,
+        lon: float,
+        lat: float,
+        *,
+        band: str = "NIR",
+        scale: float = 20,
+        obs_scale: float = 10000.0,
+        fit_collection: ee.ImageCollection | None = None,
+        ax: Axes | None = None,
+        show_trend: bool = True,
+        show_residuals: bool = True,
+        title: str | None = None,
+    ) -> tuple[Figure, PixelTrajectory]:
+        """Sample and plot CCDC fitted segments against real observations at one pixel."""
+        from ccdc_segment.ccdc.diagnostics import (
+            plot_ccdc_trajectory,
+            sample_pixel_trajectory,
+        )
+
+        traj = sample_pixel_trajectory(
+            self,
+            obs_collection,
+            lon,
+            lat,
+            band=band,
+            scale=scale,
+            obs_scale=obs_scale,
+            fit_collection=fit_collection,
+        )
+        fig = plot_ccdc_trajectory(
+            traj,
+            ax=ax,
+            show_trend=show_trend,
+            show_residuals=show_residuals,
+            title=title,
+        )
+        return fig, traj
+
+    def plot_fit_panel(
+        self,
+        obs_collection: ee.ImageCollection,
+        lon: float,
+        lat: float,
+        *,
+        bands: Sequence[str] = ("GREEN", "NIR", "SWIR1"),
+        fit_collection: ee.ImageCollection | None = None,
+        scale: float = 20,
+        obs_scale: float = 10000.0,
+        show_trend: bool = True,
+    ) -> tuple[Figure, dict[str, PixelTrajectory]]:
+        """Plot a stacked multi-band diagnostic panel at one pixel."""
+        from ccdc_segment.ccdc.diagnostics import plot_fit_panel
+
+        return plot_fit_panel(
+            self,
+            obs_collection,
+            lon,
+            lat,
+            bands=bands,
+            fit_collection=fit_collection,
+            scale=scale,
+            obs_scale=obs_scale,
+            show_trend=show_trend,
+        )
+
+    def summarize_fit_quality(
+        self,
+        obs_collection: ee.ImageCollection,
+        points: Mapping[str, tuple[float, float]],
+        *,
+        bands: Sequence[str] = ("GREEN", "NIR", "SWIR1"),
+        fit_collection: ee.ImageCollection | None = None,
+        scale: float = 20,
+        obs_scale: float = 10000.0,
+        rmse_thresholds: Mapping[str, float] | None = None,
+    ) -> pd.DataFrame:
+        """Build a multi-point x multi-band fit-quality QA table (data only)."""
+        from ccdc_segment.ccdc.diagnostics import summarize_fit_quality
+
+        return summarize_fit_quality(
+            self,
+            obs_collection,
+            points,
+            bands=bands,
+            fit_collection=fit_collection,
+            scale=scale,
+            obs_scale=obs_scale,
+            rmse_thresholds=rmse_thresholds,
         )

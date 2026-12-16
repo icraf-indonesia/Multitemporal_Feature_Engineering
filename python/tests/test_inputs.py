@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from conftest import FakeEE
 
 from ccdc_segment.inputs import (
     LandsatOptions,
@@ -12,7 +13,6 @@ from ccdc_segment.inputs import (
     landsat,
     s2,
 )
-from conftest import FakeEE
 
 
 def test_landsat_delegates_to_luma_ge_merges_sensors_and_avoids_250_limit(fake_ee: FakeEE) -> None:
@@ -162,16 +162,22 @@ def test_get_optical_collection_dispatcher(fake_ee: FakeEE) -> None:
         get_optical_collection("modis", roi, "2024-01-01", "2025-01-01")  # type: ignore[arg-type]
 
 
-def test_to_monthly_median_drops_empty_months(fake_ee: FakeEE) -> None:
+def test_to_monthly_median_uses_single_pass_join_and_stamps_15th(fake_ee: FakeEE) -> None:
     col = fake_ee.ImageCollection("DUMMY")
     composite.to_monthly_median(col, "2024-01-01", "2024-12-31")
 
-    assert any(name == "ee.ImageCollection.fromImages" for name, _, _ in fake_ee.calls)
-    assert any(name == "ee.Filter.gt" and args == ("n", 0) for name, args, _ in fake_ee.calls)
     assert any(
-        name == "advance" and args == (15, "day")
+        name == "ee.Join.saveAll" and args == ("month_images",)
         for name, args, _ in fake_ee.calls
     )
+    assert any(
+        name == "ee.Filter.equals" and kwargs == {"leftField": "ym", "rightField": "ym"}
+        for name, _, kwargs in fake_ee.calls
+    )
+    assert any(name == "ee.Join.apply" for name, _, _ in fake_ee.calls)
+    assert any(name == "advance" and args == (15, "day") for name, args, _ in fake_ee.calls)
+    # Never nests collection.filterDate() inside ee.List.sequence().map()
+    assert not any(name == "filterDate" for name, _, _ in fake_ee.calls)
 
 
 def test_seasonal_composite_handles_december_end_month_and_wrap_around(fake_ee: FakeEE) -> None:

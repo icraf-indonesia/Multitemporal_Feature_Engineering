@@ -12,7 +12,7 @@ import ee
 
 ReducerName = Literal["median", "mean"]
 
-
+#create monthly median composite to reduce number of observations
 def to_monthly_median(
     collection: ee.ImageCollection,
     start_date: str,
@@ -20,9 +20,13 @@ def to_monthly_median(
 ) -> ee.ImageCollection:
     """Aggregate an optical time series into monthly median composites.
 
+    Uses a single-pass ``ee.Join.saveAll`` over a metadata-only month
+    ``FeatureCollection`` rather than nesting ``collection.filterDate()``
+    inside ``ee.List.sequence().map()``.
+
     Each non-empty monthly median is stamped at the 15th day of its month
-    (``system:time_start``); months with zero source acquisitions (``n == 0``)
-    are dropped so CCDC never ingests empty images.
+    (``system:time_start``); empty months are automatically excluded by the
+    inner join.
 
     Parameters
     ----------
@@ -42,19 +46,42 @@ def to_monthly_median(
     start = ee.Date(start_date)
     n_months = ee.Date(end_date).difference(start, "month").floor()
 
-    def _monthly_image(month_offset: ee.Number) -> ee.Image:
+    def _month_feature(month_offset: ee.Number) -> ee.Feature:
         month_start = start.advance(month_offset, "month")
-        monthly_images = collection.filterDate(month_start, month_start.advance(1, "month"))
-        return (
-            monthly_images.median()
-            .set("system:time_start", month_start.advance(15, "day").millis())
-            .set("n", monthly_images.size())
+        return ee.Feature(
+            None,
+            {
+                "ym": month_start.format("YYYY-MM"),
+                "system:time_start": month_start.advance(15, "day").millis(),
+            },
         )
 
-    composites = ee.List.sequence(0, n_months.subtract(1)).map(_monthly_image)
-    return ee.ImageCollection.fromImages(composites).filter(ee.Filter.gt("n", 0))
+    month_fc = ee.FeatureCollection(
+        ee.List.sequence(0, n_months.subtract(1)).map(_month_feature)
+    )
 
+    tagged_col = collection.map(
+        lambda img: img.set("ym", ee.Date(img.get("system:time_start")).format("YYYY-MM"))
+    )
 
+    joined = ee.Join.saveAll("month_images").apply(
+        primary=month_fc,
+        secondary=tagged_col,
+        condition=ee.Filter.equals(leftField="ym", rightField="ym"),
+    )
+
+    def _reduce_month(feat: ee.Feature) -> ee.Image:
+        imgs = ee.List(feat.get("month_images"))
+        return ee.Image(
+            ee.ImageCollection.fromImages(imgs)
+            .median()
+            .set("system:time_start", feat.get("system:time_start"))
+            .set("n", imgs.size())
+        )
+
+    return ee.ImageCollection(joined.map(_reduce_month))
+
+#function to generate seasonal composites
 def seasonal_composite(
     collection: ee.ImageCollection,
     year: int,

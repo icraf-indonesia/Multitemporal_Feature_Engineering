@@ -229,6 +229,15 @@ class FakeFeatureCollection(FakeNode):
             self.source, log=self._log, intersecting_names=self.intersecting_names
         )
 
+    def map(self, fn: Callable[[FakeFeature], Any]) -> FakeFeatureCollection:
+        self._record("map", (fn,), {})
+        mapped_result = fn(FakeFeature(FakeGeometry("geom", log=self._log), {}, log=self._log))
+        node = FakeFeatureCollection(
+            [mapped_result], log=self._log, intersecting_names=self.intersecting_names
+        )
+        node.mapped_result = mapped_result
+        return node
+
     def aggregate_array(self, prop: str) -> FakeNode:
         self._record("aggregate_array", (prop,), {})
         values: list[Any] = []
@@ -389,9 +398,28 @@ class FakeEE:
                 return FakeNode("ee.Filter.eq", (name, value), log=outer.calls)
 
             @staticmethod
+            def equals(**kwargs: Any) -> FakeNode:
+                outer.calls.append(("ee.Filter.equals", (), kwargs))
+                return FakeNode("ee.Filter.equals", (), kwargs, log=outer.calls)
+
+            @staticmethod
             def calendarRange(start: int, end: int, field: str) -> FakeNode:
                 outer.calls.append(("ee.Filter.calendarRange", (start, end, field), {}))
                 return FakeNode("ee.Filter.calendarRange", (start, end, field), log=outer.calls)
+
+        class _Join:
+            @staticmethod
+            def saveAll(matches_key: str) -> FakeNode:
+                outer.calls.append(("ee.Join.saveAll", (matches_key,), {}))
+
+                class _JoinOp(FakeNode):
+                    def apply(self_inner, **kwargs: Any) -> FakeFeatureCollection:
+                        outer.calls.append(("ee.Join.apply", (), kwargs))
+                        return FakeFeatureCollection(
+                            [], log=outer.calls, intersecting_names=outer.intersecting_tile_names
+                        )
+
+                return _JoinOp("ee.Join.saveAll", (matches_key,), log=outer.calls)
 
         class _Reducer:
             @staticmethod
@@ -499,6 +527,7 @@ class FakeEE:
         self.Array = _Array
         self.Terrain = _Terrain
         self.Filter = _Filter
+        self.Join = _Join
         self.Reducer = _Reducer
         self.Kernel = _Kernel
         self.Feature = _Feature

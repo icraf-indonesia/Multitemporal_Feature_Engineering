@@ -4,17 +4,15 @@ Delegates satellite dataset definitions, retrieval, and pre-processing.
 """
 
 from __future__ import annotations
-
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
-
 import ee
 from luma_ge.data_acquisition import Reflectance_Data
-
 from ccdc_segment.constants import DEFAULT_CCDC_REFLECTANCE_SCALE, OPTICAL_BANDS
 
+#supported landsat sensor
 LandsatSensor = Literal["L4", "L5", "L7", "L8", "L9"]
 
 # Supported Landsat Collection 2 Level-2 sensor codes backed by
@@ -31,7 +29,6 @@ def _normalize_sensor_code(sensor: str) -> LandsatSensor:
             f"Expected subset of {list(SUPPORTED_LANDSAT_SENSORS)}."
         )
     return cleaned  # type: ignore[return-value]
-
 
 @dataclass(frozen=True)
 class LandsatOptions:
@@ -204,6 +201,7 @@ def get_collection(roi: ee.Geometry, start_date: str = "2000-01-01", end_date: s
     rd = Reflectance_Data(log_level=logging.WARNING)
     brdf_corrector = None
     topo_corrector = None
+    topo_dem = opts.dem
     if opts.apply_brdf or opts.apply_topo_correction:
         from luma_ge.imagery_correction import BRDF_Correction, Topographic_Correction
 
@@ -211,15 +209,13 @@ def get_collection(roi: ee.Geometry, start_date: str = "2000-01-01", end_date: s
             brdf_corrector = BRDF_Correction(log_level=logging.WARNING)
         if opts.apply_topo_correction:
             topo_corrector = Topographic_Correction(log_level=logging.WARNING)
+            if topo_dem is None:
+                topo_dem = ee.Image(topo_corrector.DEFAULT_DEM_ASSET).select(
+                    topo_corrector.DEFAULT_DEM_BAND
+                )
 
     target_bands = list(OPTICAL_BANDS)
     scale_factor = float(opts.reflectance_scale)
-
-    def _finalize(img: ee.Image) -> ee.Image:
-        out = img.select(target_bands)
-        if scale_factor != 1.0:
-            out = out.multiply(scale_factor)
-        return out.copyProperties(img, ["system:time_start"])
 
     collections: list[ee.ImageCollection] = []
     for sensor_code in opts.sensors:
@@ -234,8 +230,9 @@ def get_collection(roi: ee.Geometry, start_date: str = "2000-01-01", end_date: s
         if opts.cloud_cover is not None:
             col = col.filter(ee.Filter.lt(dataset_cfg["cloud_property"], opts.cloud_cover))
 
-
-        def _preprocess_scene(img: ee.Image, sc: str = sensor_code) -> ee.Image:
+        # Fuse masking, scaling, renaming, optional BRDF/SCSc, Roy 2016 RMA harmonization,
+        # and CCDC band scaling into a single .map() pass to minimize GEE graph memory.
+        def _process_scene(img: ee.Image, sc: str = sensor_code) -> ee.Image:
             masked = rd.mask_landsat_sr(
                 img,
                 cloud_conf_thresh=opts.cloud_conf_thresh,
@@ -244,32 +241,31 @@ def get_collection(roi: ee.Geometry, start_date: str = "2000-01-01", end_date: s
             )
             masked = _apply_extra_qa_bits(masked, opts)
             scaled = rd.apply_scale_factors(masked)
-            renamed = rd.rename_landsat_bands(scaled, sc)
-            # Preserve system:time_start & solar-angle properties dropped by image.select()
-            return renamed.copyProperties(img, img.propertyNames())
+            out = rd.rename_landsat_bands(scaled, sc).copyProperties(img, img.propertyNames())
 
-        col = col.map(_preprocess_scene)
+            if brdf_corrector is not None:
+                out = brdf_corrector.correct_image(
+                    out,
+                    band_list=brdf_corrector.DEFAULT_OPTICAL_BANDS,
+                    verbose=False,
+                )
+            if topo_corrector is not None:
+                out = topo_corrector.correct_image(
+                    out,
+                    dem=topo_dem,
+                    scale=30,
+                    band_list=topo_corrector.DEFAULT_OPTICAL_BANDS,
+                    verbose=False,
+                )
+            if opts.harmonize_landsat and sc in ("L4", "L5", "L7"):
+                out = rd.apply_landsat_harmonization(out, sc)
 
-        #correction pipeline
-        if brdf_corrector is not None:
-            col = brdf_corrector.correct_collection(
-                col,
-                band_list=brdf_corrector.DEFAULT_OPTICAL_BANDS,
-                verbose=False,
-            )
-        if topo_corrector is not None:
-            col = topo_corrector.correct_collection(
-                col,
-                dem=opts.dem,
-                scale=30,
-                band_list=topo_corrector.DEFAULT_OPTICAL_BANDS,
-                verbose=False,
-            )
-        if opts.harmonize_landsat and sensor_code in ("L4", "L5", "L7"):
-            col = col.map(lambda img, sc=sensor_code: rd.apply_landsat_harmonization(img, sc))
+            out = out.select(target_bands)
+            if scale_factor != 1.0:
+                out = out.multiply(scale_factor)
+            return out.copyProperties(img, ["system:time_start"])
 
-        col = col.map(_finalize)
-        collections.append(col)
+        collections.append(col.map(_process_scene))
 
     merged = collections[0]
     for col in collections[1:]:

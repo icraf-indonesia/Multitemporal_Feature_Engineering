@@ -1,31 +1,25 @@
-"""Sentinel-2 L2A Harmonized optical input preparation via ``luma_ge``.
+"""Sentinel-2 L2A Harmonized optical input preparation
 
 Delegates Sentinel-2 dataset definitions, Cloud Score+ masking, standardized
-band renaming, optional RTLSR BRDF c-factor normalization (10.3 deg half-swath),
-and optional SCSc topographic correction (10 m) to ``luma_ge`` (``luma-stack``),
-while avoiding ``luma_ge``'s 250-scene cap and preserving ``system:time_start``
-for multi-year CCDC archives.
+band renaming, BRDF c-factor normalization (10.3 deg half-swath),
+and SCSc topographic correction (10 m) to ``luma_ge``
 """
 
 from __future__ import annotations
-
 import logging
 from dataclasses import dataclass, replace
 from typing import Literal
-
 import ee
 from luma_ge.data_acquisition import Reflectance_Data
-
 from ccdc_segment.constants import DEFAULT_CCDC_REFLECTANCE_SCALE, OPTICAL_BANDS
 
+#cloud score+ for sentinel2
 CLOUD_SCORE_PLUS_COLLECTION_ID: str = "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED"
-
 CloudScoreBand = Literal["cs_cdf", "cs"]
-
 
 @dataclass(frozen=True)
 class Sentinel2Options:
-    """Configuration for ``luma_ge``-backed Sentinel-2 L2A + Cloud Score+ ingestion.
+    """Configuration for Luma backed Sentinel-2 L2A + Cloud Score+ ingestion.
 
     Parameters
     ----------
@@ -53,13 +47,13 @@ class Sentinel2Options:
         Optional custom elevation image passed to ``Topographic_Correction``
         (defaults to NASADEM inside ``luma_ge``).
     """
-
+    #retrieval parameters
     clear_threshold: float = 0.60
     qa_band: CloudScoreBand = "cs_cdf"
     reflectance_scale: float = DEFAULT_CCDC_REFLECTANCE_SCALE
     cloud_cover: float | None = None
     apply_brdf: bool = False
-    apply_topo_correction: bool = False
+    apply_topo_correction: bool = False #set to false since ccdc can eliminates effect of terrain
     dem: ee.Image | None = None
 
     def __post_init__(self) -> None:
@@ -82,7 +76,7 @@ class Sentinel2Options:
                 f"Sentinel2Options.cloud_cover must lie in (0, 100], got {self.cloud_cover!r}."
             )
 
-
+#core function to retrieve get collection
 def get_collection(
     roi: ee.Geometry,
     start_date: str = "2019-01-01",
@@ -97,12 +91,7 @@ def get_collection(
     apply_topo_correction: bool | None = None,
     dem: ee.Image | None = None,
 ) -> ee.ImageCollection:
-    """Build a ``luma_ge``-preprocessed Sentinel-2 L2A time series for CCDC.
-
-    Delegates Cloud Score+ masking, band renaming, optional RTLSR BRDF
-    normalization (10.3 deg swath), and optional SCSc topographic correction
-    (10 m) to ``luma_ge``, while avoiding the 250-scene cap in
-    ``Reflectance_Data.get_s2_optical_data()``.
+    """Build preprocessed Sentinel-2 L2A time series for CCDC using Luma backend
 
     Parameters
     ----------
@@ -174,46 +163,53 @@ def get_collection(
 
     s2_linked = s2_col.linkCollection(cs_plus, [opts.qa_band])
 
-    def _preprocess_scene(img: ee.Image) -> ee.Image:
+    brdf_corrector = None
+    topo_corrector = None
+    topo_dem = opts.dem
+    if opts.apply_brdf or opts.apply_topo_correction:
+        from luma_ge.imagery_correction import BRDF_Correction, Topographic_Correction
+
+        if opts.apply_brdf:
+            brdf_corrector = BRDF_Correction(log_level=logging.WARNING)
+        if opts.apply_topo_correction:
+            topo_corrector = Topographic_Correction(log_level=logging.WARNING)
+            if topo_dem is None:
+                topo_dem = ee.Image(topo_corrector.DEFAULT_DEM_ASSET).select(
+                    topo_corrector.DEFAULT_DEM_BAND
+                )
+
+    # Native S2 L2A bands from rename_s2_bands() are 0..10000 DN.
+    # Fuse masking, renaming, optional BRDF/SCSc, and band selection into a single .map()
+    # pass to keep GEE's expression graph shallow and avoid copying ~80 unused properties.
+    target_bands = list(OPTICAL_BANDS)
+    multiplier = float(opts.reflectance_scale) / 10000.0
+
+    def _process_scene(img: ee.Image) -> ee.Image:
         if opts.qa_band == "cs_cdf":
             masked = rd.mask_s2_clouds(img, threshold=opts.clear_threshold)
         else:
             masked = img.updateMask(img.select(opts.qa_band).gte(opts.clear_threshold)).copyProperties(
                 img, img.propertyNames()
             )
-        return rd.rename_s2_bands(masked)
-
-    col = s2_linked.map(_preprocess_scene)
-
-    if opts.apply_brdf or opts.apply_topo_correction:
-        from luma_ge.imagery_correction import BRDF_Correction, Topographic_Correction
-
-        if opts.apply_brdf:
-            brdf_corrector = BRDF_Correction(log_level=logging.WARNING)
-            col = brdf_corrector.correct_collection(
-                col,
+        out = rd.rename_s2_bands(masked)
+        if brdf_corrector is not None:
+            out = brdf_corrector.correct_image(
+                out,
                 band_list=brdf_corrector.DEFAULT_OPTICAL_BANDS,
                 max_satellite_zenith=brdf_corrector.S2_MAX_SATELLITE_ZENITH,
                 verbose=False,
             )
-        if opts.apply_topo_correction:
-            topo_corrector = Topographic_Correction(log_level=logging.WARNING)
-            col = topo_corrector.correct_collection(
-                col,
-                dem=opts.dem,
+        if topo_corrector is not None:
+            out = topo_corrector.correct_image(
+                out,
+                dem=topo_dem,
                 scale=10,
                 band_list=topo_corrector.DEFAULT_OPTICAL_BANDS,
                 verbose=False,
             )
-
-    # Native S2 L2A bands from rename_s2_bands() are 0..10000 DN
-    target_bands = list(OPTICAL_BANDS)
-    multiplier = float(opts.reflectance_scale) / 10000.0
-
-    def _finalize(img: ee.Image) -> ee.Image:
-        out = img.select(target_bands)
+        out = out.select(target_bands)
         if multiplier != 1.0:
             out = out.multiply(multiplier)
         return out.copyProperties(img, ["system:time_start"])
 
-    return col.map(_finalize)
+    return s2_linked.map(_process_scene)
